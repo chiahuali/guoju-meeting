@@ -727,7 +727,7 @@ function adminView() {
   const v = view(), c = conf(), ms = motionsList();
   const owners = {}; v.units.forEach(u => { const n = normName(NAMES[u.id]); if (n) (owners[n] = owners[n] || []).push(u.id); }); const multi = Object.values(owners).filter(a => a.length > 1);
   const rsel = c.rule === 'g' ? 'g:' + (c.gq === 'n' ? 'n' : 's') : c.rule;
-  const mrow = (i, t, cat) => `<div class="scanbtn mrow" data-cat="${cat === 's' ? 's' : 'n'}" style="margin-bottom:8px"><b style="align-self:center;min-width:3.6em">議案 ${i}</b><input type="text" class="mt" value="${esc(t || '')}" placeholder="案由">${c.rule === 'g' ? `<select class="mc" style="width:auto;flex:none"><option value="n">一般事項：出席人數過半數同意</option><option value="s" ${cat === 's' ? 'selected' : ''}>重大事項：出席人數 3/4 以上同意</option></select>` : ''}</div>`;
+  const mrow = (i, t, cat) => `<div class="scanbtn mrow" data-cat="${cat === 's' ? 's' : 'n'}" style="margin-bottom:8px"><b style="align-self:center;min-width:3.6em">議案 ${i}</b><input type="text" class="mt" value="${esc(t || '')}" placeholder="案由">${c.rule === 'g' ? `<select class="mc"><option value="n">一般事項：出席人數過半數同意</option><option value="s" ${cat === 's' ? 'selected' : ''}>重大事項：出席人數 3/4 以上同意</option></select>` : ''}</div>`;
   const mrows = () => [...document.querySelectorAll('#ml .mrow')].map(r => ({t: r.querySelector('.mt').value.trim(), cat: r.querySelector('.mc')?.value || r.dataset.cat || 'n'})).filter(x => x.t);
   const kg = {}; v.units.forEach(u => { const k = fmt(u.s / (v.TS || 1) * 100, 4); kg[k] = (kg[k] || 0) + 1; }); const rare = Object.values(kg).filter(n => n < 5).length;
   const hbAge = S?.hb ? Math.round((Date.now() - new Date(S.hb)) / 86400000) : null;
