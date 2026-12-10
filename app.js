@@ -728,10 +728,14 @@ function adminView() {
     const gone = v.units.filter(u => !r.rows.find(x => x.id === u.id)).length;
     confirm2(e.target, async () => { try { await rpc('qj_units_import', {p_rows: r.rows.map(({name, k, ...x}) => x), p_regen: $('#rg').checked}); r.rows.forEach(x => { if (x.name) NAMES[x.id] = x.name; }); LS.set('names', NAMES); toast(`已匯入 ${r.rows.length} 戶`, 'ok'); ro.value = ''; sync(); } catch (er) { toast(er.message, 'bad'); } }, gone ? `會刪除 ${gone} 戶，再按一次確認` : '再按一次確認匯入'); };
   // 意願調查：依棟別分欄，每棟每列三戶；底色代表狀態，點一戶可以改
+  // 樓層取戶別開頭的數字（例如 02A1 是 2 樓）；由低到高排，同一層再依戶別排
+  const floors = us => { const g = new Map(); us.forEach(u => { const m = String(u.u).match(/^(\d+)/), k = m ? +m[1] : null; if (!g.has(k)) g.set(k, []); g.get(k).push(u); });
+    return [...g.entries()].sort((a, z) => (a[0] ?? 1e9) - (z[0] ?? 1e9)).map(([k, arr]) => [k, arr.sort((a, z) => a.u < z.u ? -1 : a.u > z.u ? 1 : 0)]); };
+  const cell = u => `<button class="icell ${INTENT[u.i || '']?.[1] || ''}" data-i="${esc(u.id)}" title="${esc(u.id)}${NAMES[u.id] ? ' ' + esc(NAMES[u.id]) : ''}"><b>${esc(u.u)}</b><small>${INTENT[u.i || '']?.[0] || '未回覆'}${u.pp?.rel ? '・已登記' : ''}</small></button>`;
   const drawI = () => { const vv = view(), q = (UI.iq || '').trim().toUpperCase(), list = vv.units.filter(u => !q || u.id.includes(q));
     $('#il').innerHTML = vv.bldgs.map(b => { const us = list.filter(u => u.b === b), all = vv.units.filter(u => u.b === b), n = k => all.filter(u => (u.i || '') === k).length; if (!us.length) return '';
       return `<div class="icol"><div class="ihd"><b>${esc(b)} 棟</b><small>${all.length} 戶：親自 ${n('self')}・委託 ${n('proxy')}・不克 ${n('no')}・未回覆 ${n('')}</small></div>
-        <div class="icells">${us.map(u => `<button class="icell ${INTENT[u.i || '']?.[1] || ''}" data-i="${esc(u.id)}" title="${esc(u.id)}${NAMES[u.id] ? ' ' + esc(NAMES[u.id]) : ''}"><b>${esc(u.u)}</b><small>${INTENT[u.i || '']?.[0] || '未回覆'}${u.pp?.rel ? '・已登記' : ''}</small></button>`).join('')}</div></div>`; }).join('') || '<p class="empty">沒有符合的戶</p>';
+        ${floors(us).map(([f, arr]) => `<div class="ifl">${f == null ? '其他' : f + ' 樓'}</div><div class="icells">${arr.map(cell).join('')}</div>`).join('')}</div>`; }).join('') || '<p class="empty">沒有符合的戶</p>';
     $('#icnt').textContent = q ? `符合 ${list.length} 戶／共 ${vv.units.length} 戶` : `共 ${vv.units.length} 戶。點任一戶可以登記意願。`;
     $('#il').querySelectorAll('[data-i]').forEach(x => x.onclick = () => intentSheet(x.dataset.i)); };
   redrawIntent = drawI;
