@@ -675,7 +675,8 @@ function adminView() {
     ${multi.length ? `<p class="note">一人持有多戶：${multi.length} 位（${multi.slice(0, 5).map(a => esc(a.join('、'))).join('；')}${multi.length > 5 ? '…' : ''}）</p>` : ''}</section>
 
   <section class="c s2" style="--i:2"><div class="cap"><span>3. 意願調查與委託書預登記</span></div>
-    <input type="search" id="iq" placeholder="輸入戶別篩選" autocomplete="off">
+    <input type="search" id="iq" placeholder="輸入戶別篩選（例如 A、05、B2）" autocomplete="off">
+    <div class="note" id="icnt"></div>
     <div class="ulist" id="il"></div></section>
 
   <section class="c s2" style="--i:3"><div class="cap"><span>4. 議案</span><span>臨時動議另預留 ${+c.tempN || 0} 案</span></div>
@@ -725,9 +726,10 @@ function adminView() {
   $('#rogo').onclick = e => { const r = parseRoster(ro.value); if (!r.rows.length) { toast('沒有可匯入的資料', 'bad'); return; } if (r.errs.length) { toast('請先修正格式錯誤的行', 'bad'); return; }
     const gone = v.units.filter(u => !r.rows.find(x => x.id === u.id)).length;
     confirm2(e.target, async () => { try { await rpc('qj_units_import', {p_rows: r.rows.map(({name, k, ...x}) => x), p_regen: $('#rg').checked}); r.rows.forEach(x => { if (x.name) NAMES[x.id] = x.name; }); LS.set('names', NAMES); toast(`已匯入 ${r.rows.length} 戶`, 'ok'); ro.value = ''; sync(); } catch (er) { toast(er.message, 'bad'); } }, gone ? `會刪除 ${gone} 戶，再按一次確認` : '再按一次確認匯入'); };
-  const drawI = () => { const q = val('#iq').trim().toUpperCase(); const list = v.units.filter(u => !q || u.id.includes(q)).slice(0, 40);
+  const drawI = () => { const q = val('#iq').trim().toUpperCase(); const list = v.units.filter(u => !q || u.id.includes(q));
     $('#il').innerHTML = list.map(u => `<div class="urow" style="cursor:default;flex-wrap:wrap"><span class="u" style="font-size:15px">${esc(u.id)}</span><span class="w"><small>${esc(NAMES[u.id] || '')}${u.pp?.rel ? '・委託：' + esc(u.pp.rel) + (u.pp.label ? '（' + esc(u.pp.label) + '）' : '') : ''}</small></span>
-      <select data-i="${esc(u.id)}" style="width:auto;min-height:38px;padding:4px 10px"><option value="">未回覆</option><option value="self" ${u.i === 'self' ? 'selected' : ''}>親自出席</option><option value="proxy" ${u.i === 'proxy' ? 'selected' : ''}>委託出席</option><option value="no" ${u.i === 'no' ? 'selected' : ''}>不克出席</option></select></div>`).join('') + (v.units.length > 40 && !q ? '<p class="note">只顯示前 40 戶，請輸入戶別篩選。</p>' : '');
+      <select data-i="${esc(u.id)}" style="width:auto;min-height:38px;padding:4px 10px"><option value="">未回覆</option><option value="self" ${u.i === 'self' ? 'selected' : ''}>親自出席</option><option value="proxy" ${u.i === 'proxy' ? 'selected' : ''}>委託出席</option><option value="no" ${u.i === 'no' ? 'selected' : ''}>不克出席</option></select></div>`).join('') || '<p class="empty">沒有符合的戶</p>';
+    $('#icnt').textContent = q ? `符合 ${list.length} 戶／共 ${v.units.length} 戶` : `共 ${v.units.length} 戶`;
     $('#il').querySelectorAll('[data-i]').forEach(sel => sel.onchange = () => { const id = sel.dataset.i; if (sel.value === 'proxy') preProxy(id); else rpc('qj_intent', {p_unit: id, p_intent: sel.value, p_pre: null}).then(() => sync(true)).catch(e => toast(e.message, 'bad')); }); };
   $('#iq').oninput = drawI; drawI();
   $('#madd').onclick = () => { $('#ml').insertAdjacentHTML('beforeend', mrow($('#ml').children.length + 1, '', 'n')); };
