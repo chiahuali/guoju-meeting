@@ -385,6 +385,8 @@ document.addEventListener('fullscreenchange', () => { if (!document.fullscreenEl
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.body.classList.contains('proj')) document.body.classList.remove('proj'); });
 
 // ── 報到 ──
+const floorsOf = us => { const g = new Map(); us.forEach(u => { const m = String(u.u).match(/^(\d+)/), k = m ? +m[1] : null; if (!g.has(k)) g.set(k, []); g.get(k).push(u); });
+    return [...g.entries()].sort((a, z) => (a[0] ?? 1e9) - (z[0] ?? 1e9)).map(([k, arr]) => [k, arr.sort((a, z) => a.u < z.u ? -1 : a.u > z.u ? 1 : 0)]); };
 function deskView() {
   const v = view(), sm = !!ST && ST !== '總站';   // 棟站：報到畫面只看自己那一棟
   if (!UI.bf && ST && ST !== '總站' && UI.bfSet !== 1) { UI.bf = ST; UI.bfSet = 1; saveUI(); }
@@ -393,7 +395,10 @@ function deskView() {
   const cnt = {no: 0, in: 0, out: 0}; pool.forEach(u => cnt[st(u)]++);
   const qv = (UI.dq || '').trim().toLowerCase();
   const list = pool.filter(u => (UI.df === 'all' || st(u) === UI.df || (UI.df === 'in' && st(u) === 'out')) && (!qv || u.id.toLowerCase().includes(qv) || u.u.toLowerCase().includes(qv) || (NAMES[u.id] || '').includes(qv)));
-  if (UI.df === 'in') list.sort((a, z) => (v.ck.get(z.id)?.in_at || '') < (v.ck.get(a.id)?.in_at || '') ? -1 : 1);   // 已到：剛報到的排最上面
+  // 清單跟意願調查同一種排法：依棟別分欄、依樓層分組，一戶一格
+  const bl = v.bldgs.filter(b => !bf || b === bf), one = bl.length < 2;
+  const dcell = u => { const c = v.ck.get(u.id), s = st(u);
+    return `<button class="icell ${s === 'in' ? 'self' : s === 'out' ? 'proxy' : ''}" data-u="${esc(u.id)}" title="${esc(u.id)}${NAMES[u.id] ? ' ' + esc(NAMES[u.id]) : ''}"><b>${esc(u.u)}</b><small>${s === 'no' ? (u.pp?.rel ? '未到・預登記委託' : '未到') : `${s === 'out' ? '已簽退' : c.proxy ? '委託' : '本人'} ${tm(s === 'out' ? c.out_at : c.in_at)}${c.excess ? '・超過1/5不計' : ''}${c.pend ? '・待上傳' : ''}`}</small>${qv && NAMES[u.id] ? `<small>${esc(NAMES[u.id])}</small>` : ''}</button>`; };
   $('#main').innerHTML = `
   <section class="c s4" style="--i:0">
     <div class="chips">${sm ? `<b style="font-size:20px;align-self:center">${esc(ST)} 棟報到站</b><span class="note" style="align-self:center">已到 ${cnt.in + cnt.out} / ${pool.length} 戶</span>` : `<b class="chip ${!UI.bf ? 'on' : ''}" data-b="">全部</b>${v.bldgs.map(x => `<b class="chip ${UI.bf === x ? 'on' : ''}" data-b="${esc(x)}">${esc(x)} 棟</b>`).join('')}`}
@@ -402,10 +407,10 @@ function deskView() {
     <button class="go big acc" id="sc"><svg class="i"><use href="#scan"/></svg>掃描資料袋 QR ${UI.dm === 'out' ? '簽退' : '報到'}</button>
     <div class="scanbtn"><input type="search" id="dq" placeholder="或輸入戶別／姓名，按 Enter" value="${esc(UI.dq || '')}" autocomplete="off" enterkeyhint="go"></div>
     <div class="chips"><b class="chip ${UI.df === 'no' ? 'on' : ''}" data-f="no">未到<small>${cnt.no}</small></b><b class="chip ${UI.df === 'in' ? 'on' : ''}" data-f="in">已到<small>${cnt.in + cnt.out}</small></b><b class="chip ${UI.df === 'all' ? 'on' : ''}" data-f="all">全部<small>${pool.length}</small></b></div>
-    <div class="ulist">${list.slice(0, 300).map(u => { const c = v.ck.get(u.id), s = st(u);
-      return `<button class="urow ${s}" data-u="${esc(u.id)}"><span class="u">${esc(u.id)}</span><span class="w"><span>${esc(NAMES[u.id] || '')}${u.pp?.rel ? ` <span class="tag g">預登記委託</span>` : ''}</span><small>${s === 'no' ? '未報到' : `${c.proxy ? '委託（' + esc(c.proxy_rel || '') + '）' : '本人'}・${tm(c.in_at)}・${esc(c.in_st || '')}${c.out_at ? '・已簽退 ' + tm(c.out_at) : ''}${c.pend ? '・待上傳' : ''}`}</small></span>
-        ${c?.excess ? '<span class="tag d">超過1/5不計</span>' : ''}<span class="s">${pct(u.s / (v.TS || 1))}</span></button>`; }).join('') || '<p class="empty">沒有符合的戶</p>'}</div>
-    ${list.length > 300 ? '<p class="note">只顯示前 300 筆，請用搜尋縮小範圍。</p>' : ''}
+    <div class="igrid">${bl.map(b => { const us = list.filter(u => u.b === b); if (!us.length) return '';
+      return `<div class="icol"><div class="ihd"><b>${esc(b)} 棟</b><small>${UI.df === 'no' ? '未到' : UI.df === 'in' ? '已到' : '顯示'} ${us.length} 戶</small></div>
+        ${floorsOf(us).map(([f, arr]) => `<div class="ifl">${f == null ? '其他' : f + ' 樓'}</div><div class="icells"${one ? ' style="grid-template-columns:repeat(auto-fill,minmax(104px,1fr))"' : ''}>${arr.map(dcell).join('')}</div>`).join('')}</div>`; }).join('') || '<p class="empty">沒有符合的戶</p>'}</div>
+    <p class="note">綠色是已到、橘色是已簽退、灰色是未到。點任一戶可以報到、簽退或看明細。</p>
   </section>
   <details class="c s4 hideproj" style="--i:1"><summary style="cursor:pointer;font-weight:600">本機姓名對照（選用，不會上傳）</summary>
     <p class="note">每行「棟別, 戶別, 持分, 所有權人」，跟管理員匯入的名冊同格式。只存在這支手機，方便核對證件。</p>
@@ -419,7 +424,7 @@ function deskView() {
   const dq = $('#dq'); dq.oninput = () => { UI.dq = dq.value; saveUI(); clearTimeout(dq._t); dq._t = setTimeout(() => { render(); const n = $('#dq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); };
   dq.onkeydown = e => { if (e.key !== 'Enter') return; const q = dq.value.trim().toLowerCase(); if (!q) return; const pq = parseQR(dq.value); if (pq) { const r = deskScan(dq.value); toast(r.msg, r.ok ? 'ok' : 'bad'); UI.dq = ''; saveUI(); render(); return; }
     const ex = pool.find(u => u.id.toLowerCase() === q || u.u.toLowerCase() === q) || v.units.find(u => u.id.toLowerCase() === q); const hits = ex ? [ex] : list; if (hits.length === 1) { UI.dq = ''; saveUI(); unitSheet(hits[0].id); } else toast(hits.length ? `有 ${hits.length} 戶符合，請點選` : '找不到', 'bad'); };
-  m.querySelectorAll('.urow').forEach(x => x.onclick = () => unitSheet(x.dataset.u));
+  m.querySelectorAll('[data-u]').forEach(x => x.onclick = () => unitSheet(x.dataset.u));
   $('#nmgo').onclick = () => { const n = parseRoster($('#nm').value); n.rows.forEach(r => { if (r.name) NAMES[r.id] = r.name; }); LS.set('names', NAMES); toast(`已存 ${n.rows.length} 戶姓名到本機`, 'ok'); render(); };
 }
 function unitSheet(id) {
@@ -784,13 +789,11 @@ function adminView() {
     confirm2(e.target, async () => { try { await rpc('qj_units_import', {p_rows: r.rows.map(({name, k, ...x}) => x), p_regen: $('#rg').checked}); r.rows.forEach(x => { if (x.name) NAMES[x.id] = x.name; }); LS.set('names', NAMES); toast(`已匯入 ${r.rows.length} 戶`, 'ok'); ro.value = ''; sync(); } catch (er) { toast(er.message, 'bad'); } }, gone ? `會刪除 ${gone} 戶，再按一次確認` : '再按一次確認匯入'); };
   // 意願調查：依棟別分欄，每棟每列三戶；底色代表狀態，點一戶可以改
   // 樓層取戶別開頭的數字（例如 02A1 是 2 樓）；由低到高排，同一層再依戶別排
-  const floors = us => { const g = new Map(); us.forEach(u => { const m = String(u.u).match(/^(\d+)/), k = m ? +m[1] : null; if (!g.has(k)) g.set(k, []); g.get(k).push(u); });
-    return [...g.entries()].sort((a, z) => (a[0] ?? 1e9) - (z[0] ?? 1e9)).map(([k, arr]) => [k, arr.sort((a, z) => a.u < z.u ? -1 : a.u > z.u ? 1 : 0)]); };
   const cell = u => `<button class="icell ${INTENT[u.i || '']?.[1] || ''}" data-i="${esc(u.id)}" title="${esc(u.id)}${NAMES[u.id] ? ' ' + esc(NAMES[u.id]) : ''}"><b>${esc(u.u)}</b><small>${INTENT[u.i || '']?.[0] || '未回覆'}${u.pp?.rel ? '・已登記' : ''}</small></button>`;
   const drawI = () => { const vv = view(), q = (UI.iq || '').trim().toUpperCase(), list = vv.units.filter(u => !q || u.id.includes(q));
     $('#il').innerHTML = vv.bldgs.map(b => { const us = list.filter(u => u.b === b), all = vv.units.filter(u => u.b === b), n = k => all.filter(u => (u.i || '') === k).length; if (!us.length) return '';
       return `<div class="icol"><div class="ihd"><b>${esc(b)} 棟</b><small>${all.length} 戶：親自 ${n('self')}・委託 ${n('proxy')}・不克 ${n('no')}・未回覆 ${n('')}</small></div>
-        ${floors(us).map(([f, arr]) => `<div class="ifl">${f == null ? '其他' : f + ' 樓'}</div><div class="icells">${arr.map(cell).join('')}</div>`).join('')}</div>`; }).join('') || '<p class="empty">沒有符合的戶</p>';
+        ${floorsOf(us).map(([f, arr]) => `<div class="ifl">${f == null ? '其他' : f + ' 樓'}</div><div class="icells">${arr.map(cell).join('')}</div>`).join('')}</div>`; }).join('') || '<p class="empty">沒有符合的戶</p>';
     $('#icnt').textContent = q ? `符合 ${list.length} 戶／共 ${vv.units.length} 戶` : `共 ${vv.units.length} 戶。點任一戶可以登記意願。`;
     $('#il').querySelectorAll('[data-i]').forEach(x => x.onclick = () => intentSheet(x.dataset.i)); };
   redrawIntent = drawI;
@@ -925,6 +928,6 @@ addEventListener('resize', () => { const el = $('#viewer'); if (el && el._fit) e
 // ═══ 啟動 ═══════════════════════════════════════════
 if (location.protocol === 'file:') $('#nav').hidden = false;
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-addEventListener('hashchange', () => { const t = location.hash.slice(1); if (t && t !== tab) { tab = t; render(); } });
+addEventListener('hashchange', () => { const vw = $('#viewer'); if (vw) { vw.classList.remove('on'); vw.innerHTML = ''; vw._fit = null; } const t = location.hash.slice(1); if (t && t !== tab) { tab = t; render(); } });
 render(); if (TOK) sync();
 }
