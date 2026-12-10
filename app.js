@@ -94,7 +94,8 @@ function netbar() {
   const n = $('#net'), x = $('#netx');
   const age = lastSync ? Math.round((Date.now() - lastSync) / 1000) : null;
   n.classList.toggle('off', !online);
-  x.textContent = (online ? '已同步' : (lastSync ? '離線中，最後同步 ' + tm(lastSync) : '尚未連線')) + (Q.length ? `・待上傳 ${Q.length} 筆` : '') + (ST ? `・本機：${ST === '總站' ? '總站' : ST + ' 棟站'}` : '') + (S?.conf?.closed ? '・已封存' : '') + (online && age > 15 ? `（${age} 秒前）` : '');
+  x.textContent = !TOK ? (online ? '已連線，尚未登入' : '尚未連線') + (Q.length ? `・待上傳 ${Q.length} 筆` : '')
+    : (online ? '已同步' : (lastSync ? '離線中，最後同步 ' + tm(lastSync) : '尚未連線')) + (Q.length ? `・待上傳 ${Q.length} 筆` : '') + (ST ? `・本機：${ST === '總站' ? '總站' : ST + ' 棟站'}` : '') + (S?.conf?.closed ? '・已封存' : '') + (online && age > 15 ? `（${age} 秒前）` : '');
   watermark();
 }
 setInterval(() => { if (TOK && document.visibilityState === 'visible') sync(true); else netbar(); }, 4000);
@@ -174,7 +175,7 @@ function watermark() {
   const d = new Date(), p = n => String(n).padStart(2, '0');
   const t = `${ST ? (ST === '總站' ? '總站' : ST + ' 棟站') + '・' : ''}${DEV}・${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   if (t === wmT) return; wmT = t;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="280" height="170"><text x="140" y="85" text-anchor="middle" transform="rotate(-24 140 85)" font-family="-apple-system,'PingFang TC','Noto Sans TC',sans-serif" font-size="14" font-weight="600" fill="#808080" fill-opacity=".17">${esc(t)}</text></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="280"><text x="220" y="140" text-anchor="middle" transform="rotate(-24 220 140)" font-family="-apple-system,'PingFang TC','Noto Sans TC',sans-serif" font-size="11" font-weight="600" fill="#808080" fill-opacity=".1">${esc(t)}</text></svg>`;
   $('#wm').style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
