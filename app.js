@@ -328,9 +328,9 @@ async function loginView() {
 
 // ═══ 分頁 ═══════════════════════════════════════════
 // 功能代碼（跟伺服器一致）。管理員全部都能用；其他人看登入的那組密碼勾了哪些
-const PERMS = {desk: '報到與簽退', vote: '議案計票', elect: '選舉唱票', board: '看總覽（出席統計）', report: '看報表（結果與下載）'};
+const PERMS = {desk: '報到與簽退', vote: '議案計票', elect: '下屆委員唱票', board: '看總覽（出席統計）', report: '看報表（結果與下載）'};
 const can = p => ROLE === 'admin' || (S?.perms || []).includes(p);
-const TABS = () => [['board', '總覽'], ['desk', '報到'], ['vote', '計票'], ['elect', '選舉'], ['report', '報表']].filter(x => can(x[0])).concat(ROLE === 'admin' ? [['admin', '管理']] : []).concat([['me', '本機']]);
+const TABS = () => [['board', '總覽'], ['desk', '報到'], ['vote', '計票'], ['elect', '下屆委員'], ['report', '報表']].filter(x => can(x[0])).concat(ROLE === 'admin' ? [['admin', '管理']] : []).concat([['me', '本機']]);
 function tabsBar() {
   const t = TABS(); if (!t.find(x => x[0] === tab)) tab = t[0][0];
   const seg = $('#seg'); seg.innerHTML = '<i class="pill"></i>' + t.map(([k, l]) => `<b data-t="${k}" class="${k === tab ? 'on' : ''}">${l}</b>`).join('');
