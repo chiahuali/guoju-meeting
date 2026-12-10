@@ -198,11 +198,12 @@ function watermark() {
 // ═══ 掃描器 ═════════════════════════════════════════
 let stream = null, scanCb = null, lastCode = '', lastAt = 0, scanN = 0, det = null;
 async function openScan(title, cb) {
-  scanCb = cb; scanN = 0; $('#scantitle').textContent = title; $('#scanmsg').textContent = '對準 QR Code'; $('#scancount').textContent = ''; $('#frame').className = 'frame';
+  beepInit(); scanCb = cb; scanN = 0; scanTick = 0; $('#scantitle').textContent = title; $('#scanmsg').textContent = '對準 QR Code'; $('#scancount').textContent = ''; $('#frame').className = 'frame';
   $('#scanbox').classList.add('on');
   try {
-    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: {ideal: 1280}}, audio: false});
+    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}, width: {ideal: 1920}, height: {ideal: 1080}}, audio: false});
     const v = $('#vid'); v.srcObject = stream; await v.play();
+    try { await stream.getVideoTracks()[0].applyConstraints({advanced: [{focusMode: 'continuous'}]}); } catch (e) {}   // 支援的手機會持續自動對焦
     if ('BarcodeDetector' in window) { try { const f = await BarcodeDetector.getSupportedFormats(); if (f.includes('qr_code')) det = new BarcodeDetector({formats: ['qr_code']}); } catch (e) {} }
     loop();
   } catch (e) {
@@ -212,25 +213,40 @@ async function openScan(title, cb) {
 function closeScan() { $('#scanbox').classList.remove('on'); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; scanCb = null; render(); }
 $('#scanclose').onclick = closeScan;
 const cv = document.createElement('canvas'), cx = cv.getContext('2d', {willReadFrequently: true});
+// 辨識一張畫面。三次裡有兩次只看取景框（畫面中央）那一塊，保留原本的解析度，小的 QR 才看得清楚；另一次看整個畫面，QR 沒對準中央也掃得到
+let scanTick = 0;
+function scanFrame(src, vw, vh, tick) {
+  if (!vw || !vh) return null;
+  if (tick % 3 !== 2) { const side = Math.round(Math.min(vw, vh) * 0.72), out = Math.min(720, side); cv.width = cv.height = out; cx.drawImage(src, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, out, out); return jsQR(cx.getImageData(0, 0, out, out).data, out, out, {inversionAttempts: 'dontInvert'}); }
+  const w = Math.min(960, vw), h = Math.round(w * vh / vw); cv.width = w; cv.height = h; cx.drawImage(src, 0, 0, w, h); return jsQR(cx.getImageData(0, 0, w, h).data, w, h, {inversionAttempts: 'dontInvert'});
+}
+// 提示音：成功是兩聲上揚的短音，失敗是兩聲低音。要在使用者按了按鈕之後才能啟用
+let AC = null;
+function beepInit() { try { AC = AC || new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === 'suspended') AC.resume(); if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {} }
+function beep(ok) {
+  if (!AC) return;
+  try { const t = AC.currentTime, tone = (f, at, d) => { const o = AC.createOscillator(), g = AC.createGain(); o.type = 'sine'; o.frequency.value = f; g.gain.setValueAtTime(0.0001, t + at); g.gain.exponentialRampToValueAtTime(0.6, t + at + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + at + d); o.connect(g); g.connect(AC.destination); o.start(t + at); o.stop(t + at + d + 0.03); };
+    if (ok) { tone(1319, 0, 0.11); tone(1760, 0.1, 0.17); } else { tone(233, 0, 0.2); tone(196, 0.22, 0.28); } } catch (e) {}
+}
 async function loop() {
   if (!stream) return;
   const v = $('#vid'); let text = null;
   if (v.readyState >= 2) {
     try {
       if (det) { const r = await det.detect(v); if (r[0]) text = r[0].rawValue; }
-      else { const w = 640, h = Math.round(640 * v.videoHeight / v.videoWidth) || 480; cv.width = w; cv.height = h; cx.drawImage(v, 0, 0, w, h); const r = jsQR(cx.getImageData(0, 0, w, h).data, w, h, {inversionAttempts: 'dontInvert'}); if (r) text = r.data; }
+      else { const r = scanFrame(v, v.videoWidth, v.videoHeight, scanTick++); if (r) text = r.data; }
     } catch (e) {}
   }
   if (text && !(text === lastCode && Date.now() - lastAt < 2500)) {
     lastCode = text; lastAt = Date.now();
     const r = scanCb ? scanCb(text) : {ok: false, msg: ''};
     const f = $('#frame'); f.className = 'frame ' + (r.ok ? 'ok' : 'bad'); $('#scanmsg').textContent = r.msg;
-    if (r.ok) scanN++; $('#scancount').textContent = scanN ? `本次已掃 ${scanN} 張` : '';
+    beep(r.ok); if (r.ok) scanN++; $('#scancount').textContent = scanN ? `本次已掃 ${scanN} 張` : '';
     if (navigator.vibrate) try { navigator.vibrate(r.ok ? 60 : [90, 60, 90]); } catch (e) {}
     setTimeout(() => { f.className = 'frame'; }, 700);
     if (r.close) { setTimeout(closeScan, 500); return; }
   }
-  setTimeout(loop, det ? 120 : 160);
+  setTimeout(loop, 110);
 }
 // QR 格式：QJ-U-<token> 資料袋／QJ-M<n>-<token> 記名議案票／QJ-T<n>-<token> 臨時動議票／QJ-S-<議案>-<流水號>-<持分> 無記名票
 function parseQR(t) {
@@ -318,10 +334,13 @@ function tabsBar() {
   requestAnimationFrame(() => { pill.style.width = on.offsetWidth + 'px'; pill.style.transform = `translateX(${on.offsetLeft}px)`; });
   seg.onclick = e => { const b = e.target.closest('b[data-t]'); if (!b) return; tab = b.dataset.t; history.replaceState(null, '', '#' + tab); render(); };
 }
+// 棟站的手機只顯示報到畫面；總站，或按了「顯示全部功能」的，才有全部分頁
+const simple = () => !!ST && ST !== '總站' && !UI.full;
 function render() {
   netbar();
   if (!TOK || !S) { loginView(); return; }
   if (!ST) { stationPick(); return; }
+  if (simple()) { $('#tabs').hidden = true; $('#sub').textContent = '國聚之境社區・' + conf().title + (conf().closed ? '（已封存）' : ''); deskView(); return; }
   tabsBar(); $('#sub').textContent = '國聚之境社區・' + conf().title + (conf().closed ? '（已封存）' : '');
   ({board: boardView, desk: deskView, vote: voteView, elect: electView, report: reportView, admin: adminView}[tab] || boardView)();
 }
@@ -329,8 +348,8 @@ function stationPick() {
   const v = view(); $('#tabs').hidden = true;
   $('#main').innerHTML = `<section class="c s2"><div class="cap"><span>這支手機是</span></div><div class="verdict">選擇報到站</div>
     <div class="chips">${v.bldgs.map(b => `<b class="chip" data-s="${esc(b)}">${esc(b)} 棟站</b>`).join('')}<b class="chip" data-s="總站">總站（投影）</b></div>
-    <p class="note">${v.bldgs.length ? '之後可以在「報到」分頁切換。' : '名冊還沒匯入；請用管理密碼登入，到「管理」分頁匯入名冊。先選總站即可。'}</p></section>`;
-  $('#main').onclick = e => { const c = e.target.closest('[data-s]'); if (!c) return; ST = c.dataset.s; LS.set('st', ST); $('#main').onclick = null; render(); };
+    <p class="note">${v.bldgs.length ? '棟站只會顯示報到畫面；總站有全部功能（總覽、計票、選舉、報表）。之後可以再切換。' : '名冊還沒匯入；請用管理密碼登入，到「管理」分頁匯入名冊。先選總站即可。'}</p></section>`;
+  $('#main').onclick = e => { const c = e.target.closest('[data-s]'); if (!c) return; ST = c.dataset.s; LS.set('st', ST); if (ST !== '總站') { UI.full = 0; UI.df = 'in'; UI.dq = ''; saveUI(); } $('#main').onclick = null; render(); };
 }
 
 // ── 總覽 ──
@@ -366,17 +385,18 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.b
 
 // ── 報到 ──
 function deskView() {
-  const v = view(), b = UI.bf ?? '';
+  const v = view(), sm = simple();
   if (!UI.bf && ST && ST !== '總站' && UI.bfSet !== 1) { UI.bf = ST; UI.bfSet = 1; saveUI(); }
-  const pool = v.units.filter(u => !UI.bf || u.b === UI.bf);
+  const bf = sm ? ST : UI.bf, pool = v.units.filter(u => !bf || u.b === bf);
   const st = u => { const c = v.ck.get(u.id); return !c?.in_at ? 'no' : (c.out_at ? 'out' : 'in'); };
   const cnt = {no: 0, in: 0, out: 0}; pool.forEach(u => cnt[st(u)]++);
   const qv = (UI.dq || '').trim().toLowerCase();
   const list = pool.filter(u => (UI.df === 'all' || st(u) === UI.df || (UI.df === 'in' && st(u) === 'out')) && (!qv || u.id.toLowerCase().includes(qv) || u.u.toLowerCase().includes(qv) || (NAMES[u.id] || '').includes(qv)));
+  if (UI.df === 'in') list.sort((a, z) => (v.ck.get(z.id)?.in_at || '') < (v.ck.get(a.id)?.in_at || '') ? -1 : 1);   // 已到：剛報到的排最上面
   $('#main').innerHTML = `
   <section class="c s4" style="--i:0">
-    <div class="chips"><b class="chip ${!UI.bf ? 'on' : ''}" data-b="">全部</b>${v.bldgs.map(x => `<b class="chip ${UI.bf === x ? 'on' : ''}" data-b="${esc(x)}">${esc(x)} 棟</b>`).join('')}
-      <span style="flex:1"></span><b class="chip ghost" id="stc">本機：${esc(ST === '總站' ? '總站' : ST + ' 棟站')}</b></div>
+    <div class="chips">${sm ? `<b style="font-size:20px;align-self:center">${esc(ST)} 棟報到站</b><span class="note" style="align-self:center">已到 ${cnt.in + cnt.out} / ${pool.length} 戶</span>` : `<b class="chip ${!UI.bf ? 'on' : ''}" data-b="">全部</b>${v.bldgs.map(x => `<b class="chip ${UI.bf === x ? 'on' : ''}" data-b="${esc(x)}">${esc(x)} 棟</b>`).join('')}`}
+      <span style="flex:1"></span><b class="chip ghost" id="stc">${sm ? '切換站別' : '本機：' + esc(ST === '總站' ? '總站' : ST + ' 棟站')}</b></div>
     <div class="seg" id="dm"><b data-m="in" class="${UI.dm !== 'out' ? 'on' : ''}" style="${UI.dm !== 'out' ? 'background:var(--ink);border-radius:12px' : ''}">簽到</b><b data-m="out" class="${UI.dm === 'out' ? 'on' : ''}" style="${UI.dm === 'out' ? 'background:var(--ink);border-radius:12px' : ''}">簽退</b></div>
     <button class="go big acc" id="sc"><svg class="i"><use href="#scan"/></svg>掃描資料袋 QR ${UI.dm === 'out' ? '簽退' : '報到'}</button>
     <div class="scanbtn"><input type="search" id="dq" placeholder="或輸入戶別／姓名，按 Enter" value="${esc(UI.dq || '')}" autocomplete="off" enterkeyhint="go"></div>
@@ -388,12 +408,14 @@ function deskView() {
   </section>
   <details class="c s4 hideproj" style="--i:1"><summary style="cursor:pointer;font-weight:600">本機姓名對照（選用，不會上傳）</summary>
     <p class="note">每行「棟別, 戶別, 持分, 所有權人」，跟管理員匯入的名冊同格式。只存在這支手機，方便核對證件。</p>
-    <textarea id="nm" placeholder="A,2F,0.412,王小明"></textarea><button class="go" id="nmgo">存到本機</button></details>`;
+    <textarea id="nm" placeholder="A,2F,0.412,王小明"></textarea><button class="go" id="nmgo">存到本機</button></details>
+  ${ST !== '總站' ? `<section class="c s4 hideproj" style="--i:2"><button class="go ghost" id="fullsw">${sm ? '顯示全部功能（總覽、計票、選舉、報表）' : '只顯示報到畫面'}</button>${sm ? '<p class="note">沒有網路要用交換碼，或會後要登出時，請按上面的按鈕到「報表」分頁。</p>' : ''}</section>` : ''}`;
   const m = $('#main');
   m.querySelectorAll('[data-b]').forEach(x => x.onclick = () => { UI.bf = x.dataset.b; saveUI(); render(); });
   m.querySelectorAll('[data-f]').forEach(x => x.onclick = () => { UI.df = x.dataset.f; saveUI(); render(); });
   m.querySelectorAll('#dm b').forEach(x => x.onclick = () => { UI.dm = x.dataset.m; saveUI(); render(); });
   $('#stc').onclick = () => { ST = ''; LS.set('st', ''); UI.bfSet = 0; saveUI(); render(); };
+  const fsw = $('#fullsw'); if (fsw) fsw.onclick = () => { UI.full = sm ? 1 : 0; if (!UI.full) tab = 'desk'; saveUI(); render(); scrollTo(0, 0); };
   $('#sc').onclick = () => openScan(UI.dm === 'out' ? '掃描簽退' : '掃描報到', deskScan);
   const dq = $('#dq'); dq.oninput = () => { UI.dq = dq.value; saveUI(); clearTimeout(dq._t); dq._t = setTimeout(() => { render(); const n = $('#dq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); };
   dq.onkeydown = e => { if (e.key !== 'Enter') return; const q = dq.value.trim().toLowerCase(); if (!q) return; const pq = parseQR(dq.value); if (pq) { const r = deskScan(dq.value); toast(r.msg, r.ok ? 'ok' : 'bad'); UI.dq = ''; saveUI(); render(); return; }
@@ -718,6 +740,9 @@ function adminView() {
     d.append(sm, body); sec.replaceWith(d);
     d.addEventListener('toggle', () => { UI.ad[i] = d.open ? 1 : 0; saveUI(); });
   });
+  m.insertAdjacentHTML('afterbegin', '<div class="s4 chips hideproj" style="justify-content:flex-end"><button class="go ghost" id="adx" style="min-height:38px">全部展開</button><button class="go ghost" id="adc" style="min-height:38px">全部收合</button></div>');
+  const setAll = on => { m.querySelectorAll('details.adm').forEach(d => { d.open = on; }); };
+  $('#adx').onclick = () => setAll(true); $('#adc').onclick = () => setAll(false);
   $('#c_r').onchange = () => { $('#c_cu').hidden = val('#c_r') !== 'c'; };
   $('#c_go').onclick = async () => { const seats = {}; m.querySelectorAll('[data-seat]').forEach(x => { if (x.value !== '') seats[x.dataset.seat] = +x.value; });
     const nc = {salt: c.salt || (rid() + rid()), title: val('#c_t').trim() || DEF.title, rule: val('#c_r'), cp: +val('#c_cp'), cs: +val('#c_cs'), vp: +val('#c_vp'), vs: +val('#c_vs'), mode: val('#c_m'), feeSelf: +val('#c_f1'), feeProxy: +val('#c_f2'), tempN: Math.max(0, Math.min(20, +val('#c_tn') || 0)), seats};
