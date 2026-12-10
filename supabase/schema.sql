@@ -447,6 +447,7 @@ begin
     'mode', case when p_conf->>'mode' in ('named', 'anon') then p_conf->>'mode' else 'named' end,
     'feeSelf', greatest(0, qj_num(p_conf, 'feeSelf', 0)), 'feeProxy', greatest(0, qj_num(p_conf, 'feeProxy', 0)),
     'tempN', greatest(0, least(20, qj_num(p_conf, 'tempN', 3)::int)),
+    'wmd', greatest(1, least(5, qj_num(p_conf, 'wmd', 3)::int)), 'wmo', greatest(1, least(5, qj_num(p_conf, 'wmo', 3)::int)),   -- 浮水印疏密與清楚程度，各 1 到 5 級
     'seats', seats, 'closed', false);
   if (nc->>'mode') is distinct from coalesce(old->>'mode', 'named') and (exists (select 1 from qj_votes) or exists (select 1 from qj_manual)) then
     raise exception '已經開始計票，不能更改記名／無記名';

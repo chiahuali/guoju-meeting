@@ -188,11 +188,17 @@ async function hmacHex(key, msg) {
 }
 // 浮水印：站別、裝置代碼、時間鋪滿畫面。擋不了截圖，但截圖和翻拍都會帶著來源。投影模式和列印不顯示。
 let wmT = '';
+// 浮水印的疏密（wmd）與清楚程度（wmo）各分 5 級，管理員在「管理 → 1」設定，所有裝置同步；沒設定時用第 3 級
+const WMD = [[440, 276], [360, 226], [300, 188], [250, 157], [200, 126]], WMO = [[.05, 9], [.07, 9], [.1, 10], [.14, 10], [.2, 11]];
+const wmLv = (x, pv) => { const n = Math.round(+(pv ?? x)); return n >= 1 && n <= 5 ? n : 3; };
+let wmPv = null;   // 管理頁調整時的即時預覽（還沒儲存）
 function watermark() {
-  const d = new Date(), p = n => String(n).padStart(2, '0');
+  const d = new Date(), p = n => String(n).padStart(2, '0'), c = conf();
   const t = `${ST ? (ST === '總站' ? '總站' : ST + ' 棟站') + '・' : ''}${DEV}・${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-  if (t === wmT) return; wmT = t;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="226"><text x="180" y="113" text-anchor="middle" transform="rotate(-24 180 113)" font-family="-apple-system,'PingFang TC','Noto Sans TC',sans-serif" font-size="9" font-weight="600" fill="#808080" fill-opacity=".07">${esc(t)}</text></svg>`;
+  const ld = wmLv(c.wmd, wmPv?.d), lo = wmLv(c.wmo, wmPv?.o), key = t + '|' + ld + '|' + lo;
+  if (key === wmT) return; wmT = key;
+  const [w, h] = WMD[ld - 1], [op, fs] = WMO[lo - 1];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><text x="${w / 2}" y="${h / 2}" text-anchor="middle" transform="rotate(-24 ${w / 2} ${h / 2})" font-family="-apple-system,'PingFang TC','Noto Sans TC',sans-serif" font-size="${fs}" font-weight="600" fill="#808080" fill-opacity="${op}">${esc(t)}</text></svg>`;
   $('#wm').style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
@@ -387,6 +393,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.b
 // ── 報到 ──
 const floorsOf = us => { const g = new Map(); us.forEach(u => { const m = String(u.u).match(/^(\d+)/), k = m ? +m[1] : null; if (!g.has(k)) g.set(k, []); g.get(k).push(u); });
     return [...g.entries()].sort((a, z) => (a[0] ?? 1e9) - (z[0] ?? 1e9)).map(([k, arr]) => [k, arr.sort((a, z) => a.u < z.u ? -1 : a.u > z.u ? 1 : 0)]); };
+// 多選：手動操作時一次勾很多戶，再一起簽到或簽退
+let MS = false; const SEL = new Set();
 function deskView() {
   const v = view(), sm = !!ST && ST !== '總站';   // 棟站：報到畫面只看自己那一棟
   if (!UI.bf && ST && ST !== '總站' && UI.bfSet !== 1) { UI.bf = ST; UI.bfSet = 1; saveUI(); }
@@ -395,10 +403,13 @@ function deskView() {
   const cnt = {no: 0, in: 0, out: 0}; pool.forEach(u => cnt[st(u)]++);
   const qv = (UI.dq || '').trim().toLowerCase();
   const list = pool.filter(u => (UI.df === 'all' || st(u) === UI.df || (UI.df === 'in' && st(u) === 'out')) && (!qv || u.id.toLowerCase().includes(qv) || u.u.toLowerCase().includes(qv) || (NAMES[u.id] || '').includes(qv)));
+  // 多選時能勾的戶：簽到模式勾「未到」、簽退模式勾「已到未簽退」；預登記委託的戶要單獨處理（需要代理人資料）
+  const want = UI.dm === 'out' ? 'in' : 'no', elig = u => st(u) === want && (want === 'in' || !u.pp?.rel);
+  if (!MS) SEL.clear(); else { const ok = new Set(list.filter(elig).map(u => u.id)); for (const id of [...SEL]) if (!ok.has(id)) SEL.delete(id); }
   // 清單跟意願調查同一種排法：依棟別分欄、依樓層分組，一戶一格
   const bl = v.bldgs.filter(b => !bf || b === bf), one = bl.length < 2;
   const dcell = u => { const c = v.ck.get(u.id), s = st(u);
-    return `<button class="icell ${s === 'in' ? 'self' : s === 'out' ? 'proxy' : ''}" data-u="${esc(u.id)}" title="${esc(u.id)}${NAMES[u.id] ? ' ' + esc(NAMES[u.id]) : ''}"><b>${esc(u.u)}</b><small>${s === 'no' ? (u.pp?.rel ? '未到・預登記委託' : '未到') : `${s === 'out' ? '已簽退' : c.proxy ? '委託' : '本人'} ${tm(s === 'out' ? c.out_at : c.in_at)}${c.excess ? '・超過1/5不計' : ''}${c.pend ? '・待上傳' : ''}`}</small>${qv && NAMES[u.id] ? `<small>${esc(NAMES[u.id])}</small>` : ''}</button>`; };
+    return `<button class="icell ${s === 'in' ? 'self' : s === 'out' ? 'proxy' : ''}${MS ? (elig(u) ? (SEL.has(u.id) ? ' sel' : '') : ' dim') : ''}" data-u="${esc(u.id)}"${MS && elig(u) ? ' data-ok="1"' : ''} title="${esc(u.id)}${NAMES[u.id] ? ' ' + esc(NAMES[u.id]) : ''}"><b>${esc(u.u)}</b><small>${s === 'no' ? (u.pp?.rel ? '未到・預登記委託' : '未到') : `${s === 'out' ? '已簽退' : c.proxy ? '委託' : '本人'} ${tm(s === 'out' ? c.out_at : c.in_at)}${c.excess ? '・超過1/5不計' : ''}${c.pend ? '・待上傳' : ''}`}</small>${qv && NAMES[u.id] ? `<small>${esc(NAMES[u.id])}</small>` : ''}</button>`; };
   $('#main').innerHTML = `
   <section class="c s4" style="--i:0">
     <div class="chips">${sm ? `<b style="font-size:20px;align-self:center">${esc(ST)} 棟報到站</b><span class="note" style="align-self:center">已到 ${cnt.in + cnt.out} / ${pool.length} 戶</span>` : `<b class="chip ${!UI.bf ? 'on' : ''}" data-b="">全部</b>${v.bldgs.map(x => `<b class="chip ${UI.bf === x ? 'on' : ''}" data-b="${esc(x)}">${esc(x)} 棟</b>`).join('')}`}
@@ -406,12 +417,14 @@ function deskView() {
     <div class="seg" id="dm"><b data-m="in" class="${UI.dm !== 'out' ? 'on' : ''}" style="${UI.dm !== 'out' ? 'background:var(--ink);border-radius:12px' : ''}">簽到</b><b data-m="out" class="${UI.dm === 'out' ? 'on' : ''}" style="${UI.dm === 'out' ? 'background:var(--ink);border-radius:12px' : ''}">簽退</b></div>
     <button class="go big acc" id="sc"><svg class="i"><use href="#scan"/></svg>掃描資料袋 QR ${UI.dm === 'out' ? '簽退' : '報到'}</button>
     <div class="scanbtn"><input type="search" id="dq" placeholder="或輸入戶別／姓名，按 Enter" value="${esc(UI.dq || '')}" autocomplete="off" enterkeyhint="go"></div>
-    <div class="chips"><b class="chip ${UI.df === 'no' ? 'on' : ''}" data-f="no">未到<small>${cnt.no}</small></b><b class="chip ${UI.df === 'in' ? 'on' : ''}" data-f="in">已到<small>${cnt.in + cnt.out}</small></b><b class="chip ${UI.df === 'all' ? 'on' : ''}" data-f="all">全部<small>${pool.length}</small></b></div>
+    <div class="chips"><b class="chip ${UI.df === 'no' ? 'on' : ''}" data-f="no">未到<small>${cnt.no}</small></b><b class="chip ${UI.df === 'in' ? 'on' : ''}" data-f="in">已到<small>${cnt.in + cnt.out}</small></b><b class="chip ${UI.df === 'all' ? 'on' : ''}" data-f="all">全部<small>${pool.length}</small></b><span style="flex:1"></span><b class="chip ${MS ? 'on' : ''}" id="msb">${MS ? '結束多選' : '多選'}</b></div>
     <div class="igrid">${bl.map(b => { const us = list.filter(u => u.b === b); if (!us.length) return '';
-      return `<div class="icol"><div class="ihd"><b>${esc(b)} 棟</b><small>${UI.df === 'no' ? '未到' : UI.df === 'in' ? '已到' : '顯示'} ${us.length} 戶</small></div>
-        ${floorsOf(us).map(([f, arr]) => `<div class="ifl">${f == null ? '其他' : f + ' 樓'}</div><div class="icells"${one ? ' style="grid-template-columns:repeat(auto-fill,minmax(104px,1fr))"' : ''}>${arr.map(dcell).join('')}</div>`).join('')}</div>`; }).join('') || '<p class="empty">沒有符合的戶</p>'}</div>
-    <p class="note">綠色是已到、橘色是已簽退、灰色是未到。點任一戶可以報到、簽退或看明細。</p>
+      return `<div class="icol"><div class="ihd"><b>${esc(b)} 棟</b><small>${UI.df === 'no' ? '未到' : UI.df === 'in' ? '已到' : '顯示'} ${us.length} 戶</small>${MS ? '<button class="go ghost msel" data-allb="1">全選這一棟</button>' : ''}</div>
+        ${floorsOf(us).map(([f, arr]) => `<div class="ifl">${f == null ? '其他' : f + ' 樓'}${MS ? '<button class="msel" data-allf="1">全選這層</button>' : ''}</div><div class="icells"${one ? ' style="grid-template-columns:repeat(auto-fill,minmax(104px,1fr))"' : ''}>${arr.map(dcell).join('')}</div>`).join('')}</div>`; }).join('') || '<p class="empty">沒有符合的戶</p>'}</div>
+    <p class="note">${MS ? (want === 'no' ? '多選中：點「未到」的戶來勾選，再按下面的按鈕一次簽到，全部記為本人出席。委託出席和預登記委託的戶要結束多選後單獨點。' : '多選中：點「已到」的戶來勾選，再按下面的按鈕一次簽退。') : '綠色是已到、橘色是已簽退、灰色是未到。點任一戶可以報到、簽退或看明細；要一次處理很多戶請按右上的「多選」。'}</p>
+    ${MS ? '<div style="height:120px"></div>' : ''}
   </section>
+  ${MS ? `<div class="mbar"><b id="mn"></b><span style="flex:1"></span><button class="go ghost" id="mclr">清除勾選</button><button class="go" id="mgo">${want === 'no' ? '全部簽到（本人）' : '全部簽退'}</button></div>` : ''}
   <details class="c s4 hideproj" style="--i:1"><summary style="cursor:pointer;font-weight:600">本機姓名對照（選用，不會上傳）</summary>
     <p class="note">每行「棟別, 戶別, 持分, 所有權人」，跟管理員匯入的名冊同格式。只存在這支手機，方便核對證件。</p>
     <textarea id="nm" placeholder="A,2F,0.412,王小明"></textarea><button class="go" id="nmgo">存到本機</button></details>`;
@@ -424,7 +437,19 @@ function deskView() {
   const dq = $('#dq'); dq.oninput = () => { UI.dq = dq.value; saveUI(); clearTimeout(dq._t); dq._t = setTimeout(() => { render(); const n = $('#dq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); };
   dq.onkeydown = e => { if (e.key !== 'Enter') return; const q = dq.value.trim().toLowerCase(); if (!q) return; const pq = parseQR(dq.value); if (pq) { const r = deskScan(dq.value); toast(r.msg, r.ok ? 'ok' : 'bad'); UI.dq = ''; saveUI(); render(); return; }
     const ex = pool.find(u => u.id.toLowerCase() === q || u.u.toLowerCase() === q) || v.units.find(u => u.id.toLowerCase() === q); const hits = ex ? [ex] : list; if (hits.length === 1) { UI.dq = ''; saveUI(); unitSheet(hits[0].id); } else toast(hits.length ? `有 ${hits.length} 戶符合，請點選` : '找不到', 'bad'); };
-  m.querySelectorAll('[data-u]').forEach(x => x.onclick = () => unitSheet(x.dataset.u));
+  const mcount = () => { const n = $('#mn'); if (n) n.textContent = `已勾 ${SEL.size} 戶`; const g = $('#mgo'); if (g) { if (g.dataset.arm) { clearTimeout(g._t); delete g.dataset.arm; g.classList.remove('arm'); g.textContent = g._o; } g.disabled = !SEL.size; } };
+  const mset = (x, on) => { const id = x.dataset.u; if (on) SEL.add(id); else SEL.delete(id); x.classList.toggle('sel', on); };
+  const mall = cells => { const cs = [...cells]; if (!cs.length) { toast(want === 'no' ? '這裡沒有可以勾的未到戶' : '這裡沒有可以勾的已到戶', 'bad'); return; } const on = !cs.every(x => SEL.has(x.dataset.u)); cs.forEach(x => mset(x, on)); mcount(); };
+  m.querySelectorAll('[data-u]').forEach(x => x.onclick = () => { if (!MS) { unitSheet(x.dataset.u); return; } if (!x.dataset.ok) { toast(x.dataset.u + (want === 'no' ? ' 不是未到，或有預登記委託，請結束多選後單獨點' : ' 目前不能簽退'), 'bad'); return; } mset(x, !SEL.has(x.dataset.u)); mcount(); });
+  $('#msb').onclick = () => { MS = !MS; SEL.clear(); render(); };
+  if (MS) { mcount();
+    m.querySelectorAll('[data-allf]').forEach(x => x.onclick = () => mall(x.parentElement.nextElementSibling.querySelectorAll('[data-ok]')));
+    m.querySelectorAll('[data-allb]').forEach(x => x.onclick = () => mall(x.closest('.icol').querySelectorAll('[data-ok]')));
+    $('#mclr').onclick = () => { SEL.clear(); m.querySelectorAll('.icell.sel').forEach(x => x.classList.remove('sel')); mcount(); };
+    $('#mgo').onclick = e => { const n = SEL.size; if (!n) return; confirm2(e.target, () => { const ids = [...SEL], at = nowIso(), stn = ST || '總站';
+      ids.forEach(id => Q.push(want === 'no' ? {id: rid(), fn: 'qj_checkin', a: {p_unit: id, p_at: at, p_st: stn, p_proxy: null}, ex: false} : {id: rid(), fn: 'qj_checkout', a: {p_unit: id, p_at: at, p_st: stn}}));
+      LS.set('queue', Q); SEL.clear(); toast(`${ids.length} 戶${want === 'no' ? '簽到（本人）' : '簽退'}完成`, 'ok'); render(); sync(); }, `再按一次：${n} 戶${want === 'no' ? '簽到' : '簽退'}`); };
+  }
   $('#nmgo').onclick = () => { const n = parseRoster($('#nm').value); n.rows.forEach(r => { if (r.name) NAMES[r.id] = r.name; }); LS.set('names', NAMES); toast(`已存 ${n.rows.length} 戶姓名到本機`, 'ok'); render(); };
 }
 function unitSheet(id) {
@@ -715,6 +740,9 @@ function adminView() {
     <label class="f">議案選票<select id="c_m"><option value="named" ${c.mode === 'named' ? 'selected' : ''}>記名：選票印戶別＋QR</option><option value="anon" ${c.mode === 'anon' ? 'selected' : ''}>${needShare() ? '無記名：選票印持分＋流水號 QR' : '無記名：選票只印流水號 QR'}</option></select></label>
     <div class="row2"><label class="f">出席費：本人<input type="number" id="c_f1" value="${+c.feeSelf || 0}"></label><label class="f">出席費：委託<input type="number" id="c_f2" value="${+c.feeProxy || 0}"></label></div>
     <label class="f">臨時動議預留案數（最多 20 案）<input type="number" id="c_tn" min="0" max="20" value="${+c.tempN || 0}"></label>
+    <div class="row2"><label class="f">浮水印疏密<select id="c_wd">${['很疏', '疏', '標準', '密', '很密'].map((l, i) => `<option value="${i + 1}" ${wmLv(c.wmd) === i + 1 ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="f">浮水印清楚程度<select id="c_wo">${['很淡', '淡', '標準', '清楚', '很清楚'].map((l, i) => `<option value="${i + 1}" ${wmLv(c.wmo) === i + 1 ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+    <p class="note">浮水印是鋪在整個畫面上的站別、裝置代碼和時間，被截圖外流時可以追來源。選了馬上會在這個畫面預覽，按下面的「儲存」後所有裝置才會一起改。</p>
     <div class="cap"><span>選舉席次</span></div><div class="row2">${v.bldgs.map(b => `<label class="f">${esc(b)} 棟<input type="number" min="0" data-seat="${esc(b)}" value="${esc(c.seats?.[b] ?? '')}"></label>`).join('') }<label class="f">不分區<input type="number" min="0" data-seat="不分區" value="${esc(c.seats?.['不分區'] ?? '')}"></label></div>
     <p class="note">${v.bldgs.length ? '' : '各棟的席次欄位要匯入名冊後才會出現。'}規約第11條：A、B、C 棟各 2 名、不分區 1 名，每棟另有候補 1 名。不分區是各棟名額選完後，從剩下的人裡不分棟取最高票。</p>
     <button class="go" id="c_go">儲存設定</button></section>
@@ -780,9 +808,10 @@ function adminView() {
   const setAll = on => { m.querySelectorAll('details.adm').forEach(d => { d.open = on; }); };
   $('#adx').onclick = () => setAll(true); $('#adc').onclick = () => setAll(false);
   $('#c_r').onchange = () => { $('#c_cu').hidden = val('#c_r') !== 'c'; };
+  const wpv = () => { wmPv = {d: +val('#c_wd'), o: +val('#c_wo')}; watermark(); }; $('#c_wd').onchange = wpv; $('#c_wo').onchange = wpv;
   $('#c_go').onclick = async () => { const seats = {}; m.querySelectorAll('[data-seat]').forEach(x => { if (x.value !== '') seats[x.dataset.seat] = +x.value; });
-    const nc = {salt: c.salt || (rid() + rid()), title: val('#c_t').trim() || DEF.title, rule: val('#c_r').split(':')[0], gq: val('#c_r').split(':')[1] || 's', cp: +val('#c_cp'), cs: +val('#c_cs'), vp: +val('#c_vp'), vs: +val('#c_vs'), mode: val('#c_m'), feeSelf: +val('#c_f1'), feeProxy: +val('#c_f2'), tempN: Math.max(0, Math.min(20, +val('#c_tn') || 0)), seats};
-    try { await rpc('qj_conf_save', {p_conf: nc}); await saveMotions(mrows(), nc.tempN); toast('設定已儲存', 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
+    const nc = {salt: c.salt || (rid() + rid()), title: val('#c_t').trim() || DEF.title, rule: val('#c_r').split(':')[0], gq: val('#c_r').split(':')[1] || 's', cp: +val('#c_cp'), cs: +val('#c_cs'), vp: +val('#c_vp'), vs: +val('#c_vs'), mode: val('#c_m'), wmd: +val('#c_wd'), wmo: +val('#c_wo'), feeSelf: +val('#c_f1'), feeProxy: +val('#c_f2'), tempN: Math.max(0, Math.min(20, +val('#c_tn') || 0)), seats};
+    try { await rpc('qj_conf_save', {p_conf: nc}); await saveMotions(mrows(), nc.tempN); wmPv = null; toast('設定已儲存', 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
   const ro = $('#ro'); ro.oninput = () => { const r = parseRoster(ro.value), tot = r.rows.reduce((a, x) => a + x.s, 0); $('#ropv').innerHTML = r.rows.length ? `可匯入 ${r.rows.length} 戶，持分合計 ${fmt(tot, 4)}${Math.abs(tot - 100) < .01 || Math.abs(tot - 1) < .0001 ? ' ✓' : '（不是 100，系統會以合計換算比例，請確認名冊是否完整）'}${r.errs.length ? '<br><b style="color:var(--warn)">' + r.errs.slice(0, 5).map(esc).join('<br>') + '</b>' : ''}` : ''; };
   $('#rogo').onclick = e => { const r = parseRoster(ro.value); if (!r.rows.length) { toast('沒有可匯入的資料', 'bad'); return; } if (r.errs.length) { toast('請先修正格式錯誤的行', 'bad'); return; }
     const gone = v.units.filter(u => !r.rows.find(x => x.id === u.id)).length;
