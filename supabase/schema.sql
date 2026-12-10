@@ -269,7 +269,7 @@ begin
   if p_admin = p_staff then raise exception '兩組密碼不能相同'; end if;
   update qj_settings set admin_hash = crypt(p_admin, gen_salt('bf', 10)),
                          staff_hash = crypt(p_staff, gen_salt('bf', 10)), updated_at = now() where id = 1;
-  delete from qj_sessions;
+  delete from qj_sessions where true;   -- Supabase 會擋掉沒有 where 的整批更新和刪除，所以明確寫出來
   insert into qj_audit(role, action, ip) values ('admin', case when first then '初次設定密碼' else '變更密碼' end, qj_ip());
   return 'ok';
 end $$;
@@ -423,7 +423,7 @@ begin
     n := n + 1;
   end loop;
   if coalesce(p_regen, false) then
-    update qj_units set token = encode(gen_random_bytes(6),'hex'), btoken = encode(gen_random_bytes(6),'hex');
+    update qj_units set token = encode(gen_random_bytes(6),'hex'), btoken = encode(gen_random_bytes(6),'hex') where true;
   end if;
   return n;
 end $$;
@@ -536,9 +536,9 @@ begin
   if p_what not in ('checkins', 'votes', 'tally', 'all') then raise exception '不支援的清除項目'; end if;
   perform qj_log(s, null, '清除', p_what,
     jsonb_build_object('報到', (select count(*) from qj_checkins), '票', (select count(*) from qj_votes), '唱票', (select coalesce(sum(n), 0) from qj_tally)));
-  if p_what in ('checkins','all') then delete from qj_checkins; end if;
-  if p_what in ('votes','all') then delete from qj_votes; end if;
-  if p_what in ('tally','all') then delete from qj_tally; delete from qj_tally_log; end if;
+  if p_what in ('checkins','all') then delete from qj_checkins where true; end if;
+  if p_what in ('votes','all') then delete from qj_votes where true; end if;
+  if p_what in ('tally','all') then delete from qj_tally where true; delete from qj_tally_log where true; end if;
   return 'ok';
 end $$;
 

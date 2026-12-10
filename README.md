@@ -51,7 +51,7 @@
 1. Workflow permissions 維持預設的 **Read repository contents** 即可（排程檔自己有宣告需要的權限）
 2. 設定心跳金鑰：自己產生一組亂數（例如 `openssl rand -hex 24`），做兩件事：
    - repo → **Settings → Secrets and variables → Actions** → New repository secret，名稱 `HEARTBEAT_KEY`，值填這組亂數
-   - Supabase → SQL Editor 執行：`update qj_settings set hb_hash = encode(extensions.digest('這組亂數', 'sha256'), 'hex');`
+   - Supabase → SQL Editor 執行：`update qj_settings set hb_hash = encode(extensions.digest('這組亂數', 'sha256'), 'hex') where id = 1;`
 3. repo → **Actions** → 左側 `heartbeat` → **Run workflow** 手動跑一次，確認是綠色勾勾
 4. 之後每天台灣時間 09:17 自動執行；失敗時 GitHub 會寄信通知
 5. 系統「管理 → 7. 系統」會顯示最後一次心跳時間（只認帶了正確心跳金鑰的排程）
@@ -176,13 +176,13 @@
 
 ## 常見問題
 
-- **顯示「這個網路輸錯太多次」**：等 15 分鐘；或到 SQL Editor 執行 `delete from qj_fail;`。已經登入的手機不受影響
+- **顯示「這個網路輸錯太多次」**：等 15 分鐘；或到 SQL Editor 執行 `delete from qj_fail where true;`。已經登入的手機不受影響
 - **畫面顯示「連不上伺服器」**：檢查網路；或 Supabase 專案被暫停（到 Supabase 後台按 Restore），再檢查心跳排程
 - **忘記管理密碼**：Supabase → SQL Editor 執行下面這段，直接換成新密碼（把兩組新密碼換成你自己的）。**不要**把密碼欄位清成空白，那樣任何人打開網頁都能搶先設定管理密碼
   ```sql
   update qj_settings set admin_hash = extensions.crypt('新的管理密碼', extensions.gen_salt('bf', 10)),
-                         staff_hash = extensions.crypt('新的報到PIN', extensions.gen_salt('bf', 10));
-  delete from qj_sessions; delete from qj_fail;
+                         staff_hash = extensions.crypt('新的報到PIN', extensions.gen_salt('bf', 10)) where id = 1;
+  delete from qj_sessions where true; delete from qj_fail where true;
   ```
 - **名冊要更新**：重新匯入即可，同一戶的 QR 不會改變；不在新名冊裡的戶會被刪除。勾選「重產全部 QR」則會全部換新
 - **畫面突然回到登入頁，顯示「登入已失效」**：管理員變更了密碼，或登入超過 30 天。用目前的密碼重新登入即可，手機裡還沒上傳的紀錄會保留
