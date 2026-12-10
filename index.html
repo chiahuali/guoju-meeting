@@ -100,6 +100,14 @@ body.proj .gauge{height:26px;border-radius:13px}body.proj .gauge i{border-radius
 .cand{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:10px;align-items:center;padding:10px 12px;border-radius:18px;background:var(--fill)}
 .cand.won{background:var(--tint)}.cand .n{font-size:28px;font-weight:700;min-width:2.2em;text-align:right}
 .cand .plus{min-width:72px;min-height:56px;font-size:22px}
+.adm{gap:0}
+.adm>summary{display:flex;justify-content:space-between;align-items:center;gap:12px;cursor:pointer;list-style:none;user-select:none;min-height:32px}
+.adm>summary::-webkit-details-marker{display:none}
+.adm>summary span:first-child{font-size:20px;font-weight:700;letter-spacing:-.01em;display:flex;align-items:center}
+.adm>summary span:first-child::before{content:'';flex:none;width:9px;height:9px;border-right:2.5px solid currentColor;border-bottom:2.5px solid currentColor;transform:rotate(-45deg);margin:0 14px 0 3px;transition:transform .25s var(--smooth)}
+.adm[open]>summary span:first-child::before{transform:rotate(45deg);margin-top:-5px}
+.adm>summary span+span{font-size:12.5px;color:var(--mute);text-align:right}
+.admb{display:flex;flex-direction:column;gap:12px;margin-top:16px;padding-top:16px;border-top:1.5px solid var(--line)}
 </style>
 
 <style>

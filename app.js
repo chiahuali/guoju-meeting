@@ -700,6 +700,16 @@ function adminView() {
     <div class="chips"><button class="go bad" id="r1">清除全部報到</button><button class="go bad" id="r2">清除全部計票</button><button class="go bad" id="r3">清除唱票</button></div>
     <p class="note">清除前請先到「報表」下載資料。演練完記得清除再正式使用。</p></section>`;
   const m = $('#main'); const val = id => $(id).value;
+  // 版面：由上到下單欄；每一區的標題放大，點標題可以收合，開合狀態會記住
+  UI.ad = UI.ad || {};
+  [...m.children].forEach((sec, i) => {
+    const cap = sec.querySelector(':scope > .cap'); if (!cap) return;
+    const d = document.createElement('details'), sm = document.createElement('summary'), body = document.createElement('div');
+    d.className = 'c s4 adm'; d.style.setProperty('--i', i); d.open = UI.ad[i] !== 0; body.className = 'admb';
+    sm.innerHTML = cap.innerHTML; cap.remove(); while (sec.firstChild) body.appendChild(sec.firstChild);
+    d.append(sm, body); sec.replaceWith(d);
+    d.addEventListener('toggle', () => { UI.ad[i] = d.open ? 1 : 0; saveUI(); });
+  });
   $('#c_r').onchange = () => { $('#c_cu').hidden = val('#c_r') !== 'c'; };
   $('#c_go').onclick = async () => { const seats = {}; m.querySelectorAll('[data-seat]').forEach(x => { if (x.value !== '') seats[x.dataset.seat] = +x.value; });
     const nc = {salt: c.salt || (rid() + rid()), title: val('#c_t').trim() || DEF.title, rule: val('#c_r'), cp: +val('#c_cp'), cs: +val('#c_cs'), vp: +val('#c_vp'), vs: +val('#c_vs'), mode: val('#c_m'), feeSelf: +val('#c_f1'), feeProxy: +val('#c_f2'), tempN: Math.max(0, Math.min(9, +val('#c_tn') || 0)), seats};
