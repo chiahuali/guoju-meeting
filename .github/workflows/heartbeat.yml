@@ -1,6 +1,8 @@
 # 每天呼叫一次 Supabase，避免免費專案閒置 7 天被暫停；
 # 同時在 logs/heartbeat.log 加一行並提交，避免 GitHub 停用超過 60 天沒動靜的排程。
-# 金鑰直接讀 config.js（那是公開金鑰），不需要另外設定 Secrets。
+# 連線用的金鑰直接讀 config.js（那是公開金鑰）。
+# 另外從 GitHub Secret「HEARTBEAT_KEY」帶一把心跳金鑰，讓系統能分辨這是真的排程、不是別人假冒的。
+# 沒設定這個 Secret 時排程照樣會跑（專案不會被暫停），只是管理頁會顯示「未驗證的心跳」。
 name: heartbeat
 on:
   schedule:
@@ -12,8 +14,10 @@ jobs:
   beat:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4（固定版本）
       - name: 呼叫 Supabase
+        env:
+          HB_KEY: ${{ secrets.HEARTBEAT_KEY }}
         run: |
           URL=$(grep -oP "url:\s*'\K[^']+" config.js)
           KEY=$(grep -oP "key:\s*'\K[^']+" config.js)
@@ -21,7 +25,7 @@ jobs:
           AUTH=(); case "$KEY" in eyJ*) AUTH=(-H "Authorization: Bearer $KEY");; esac
           curl -fsS -X POST "$URL/rest/v1/rpc/qj_heartbeat" \
             -H "apikey: $KEY" "${AUTH[@]}" -H "Content-Type: application/json" \
-            -d '{"p_src":"github-action"}'
+            -d "$(jq -cn --arg k "$HB_KEY" '{p_src: "github-action"} + (if $k == "" then {} else {p_key: $k} end)')"
       - name: 寫入 log 並提交
         run: |
           echo "$(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M') ok" >> logs/heartbeat.log

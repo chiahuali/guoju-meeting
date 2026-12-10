@@ -1,10 +1,13 @@
--- 國聚之境 區權會報到系統：Supabase 資料表與函式
--- 用法：Supabase 後台 → SQL Editor → 貼上全部 → Run（可重複執行）
--- 設計：所有資料表開啟 RLS 且不給任何 policy，網頁一律透過下面的函式存取，
---       函式內驗證「管理密碼」或「報到站 PIN」。雲端不存姓名。
+-- 國聚之境 區權會報到系統：Supabase 資料表與函式（v2）
+-- 用法：Supabase 後台 → SQL Editor → 貼上全部 → Run（可重複執行；既有資料會保留）
+-- 設計：
+--   1. 所有資料表開啟 RLS 且不給任何 policy，也不給 anon 任何資料表權限；網頁一律透過下面的函式存取。
+--   2. 密碼只在登入時驗證一次，之後使用伺服器發的登入憑證（session token）。資料庫只存憑證的雜湊。
+--   3. 雲端不存姓名。
 
 create extension if not exists pgcrypto with schema extensions;
 
+-- ── 資料表 ──────────────────────────────────────────────
 create table if not exists qj_settings(
   id int primary key default 1 check (id = 1),
   admin_hash text,
@@ -13,18 +16,24 @@ create table if not exists qj_settings(
   updated_at timestamptz default now()
 );
 insert into qj_settings(id) values (1) on conflict do nothing;
+alter table qj_settings add column if not exists xkey text;     -- 交換碼簽章金鑰（只給已登入的裝置）
+alter table qj_settings add column if not exists hb_hash text;  -- 心跳金鑰的雜湊（金鑰本身放在 GitHub Secret）
+update qj_settings set xkey = encode(extensions.gen_random_bytes(24), 'hex') where id = 1 and xkey is null;
 
 create table if not exists qj_units(
   id text primary key,            -- 棟別-戶別，例如 A-3F-1
   bldg text not null,
   unit text not null,
   share numeric not null,
-  token text unique not null,     -- QR 用亂數碼
+  token text unique not null,     -- 資料袋標籤 QR 用亂數碼
   owner_key text,                 -- 已停用（一人多戶改在本機判斷）
   intent text default '',         -- 意願調查：self / proxy / no / ''
   pre_proxy jsonb,                -- 預先登記的委託 {rel, key, label}
   sort int default 0
 );
+alter table qj_units add column if not exists btoken text;      -- 記名選票 QR 用亂數碼（跟標籤不同，看到標籤也做不出選票）
+update qj_units set btoken = encode(extensions.gen_random_bytes(6), 'hex') where btoken is null;
+create unique index if not exists qj_units_btoken on qj_units(btoken);
 
 create table if not exists qj_checkins(
   unit_id text primary key references qj_units(id) on delete cascade,
@@ -55,7 +64,7 @@ create table if not exists qj_serials(  -- 無記名選票的流水號：只對�
 
 create table if not exists qj_votes(
   motion_id text not null,
-  bkey text not null,             -- U:<token> 記名 或 S:<serial> 無記名
+  bkey text not null,             -- U:<戶別> 記名 或 S:<serial> 無記名
   choice text not null,           -- Y 同意 / N 反對 / A 棄權 / X 無效
   share numeric not null,
   unit_id text,
@@ -63,6 +72,7 @@ create table if not exists qj_votes(
   at timestamptz default now(),
   primary key (motion_id, bkey)
 );
+alter table qj_votes add column if not exists sid bigint;       -- 哪一個登入（裝置）掃的
 
 create table if not exists qj_cands(
   id text primary key,
@@ -76,11 +86,21 @@ create table if not exists qj_tally(
   n int not null default 0
 );
 
+create table if not exists qj_tally_log(  -- 唱票逐筆紀錄（每按一次 +1 / −1 一筆）
+  id bigserial primary key,
+  cand_id text,
+  delta int not null,
+  sid bigint,
+  st text,
+  at timestamptz default now()
+);
+
 create table if not exists qj_heartbeat(
   id bigserial primary key,
   at timestamptz default now(),
   src text
 );
+alter table qj_heartbeat add column if not exists ok boolean default false;  -- 是否帶了正確的心跳金鑰
 
 create table if not exists qj_fail(   -- 密碼錯誤紀錄（防止猜密碼）
   id bigserial primary key,
@@ -89,7 +109,16 @@ create table if not exists qj_fail(   -- 密碼錯誤紀錄（防止猜密碼）
 );
 create index if not exists qj_fail_ip_at on qj_fail(ip, at);
 
-create table if not exists qj_audit(  -- 操作紀錄：取消、刪除、清除、匯入
+create table if not exists qj_sessions(  -- 登入憑證（只存雜湊）
+  id bigserial primary key,
+  token_hash text unique not null,
+  role text not null,
+  dev text,                       -- 裝置代碼（畫面浮水印上的 4 碼）
+  ip text,
+  created_at timestamptz default now()
+);
+
+create table if not exists qj_audit(  -- 操作紀錄
   id bigserial primary key,
   at timestamptz default now(),
   role text,
@@ -98,34 +127,49 @@ create table if not exists qj_audit(  -- 操作紀錄：取消、刪除、清除
   target text,
   detail jsonb
 );
+alter table qj_audit add column if not exists sid bigint;
+alter table qj_audit add column if not exists dev text;
+alter table qj_audit add column if not exists ip text;
 
-alter table qj_fail      enable row level security;
-alter table qj_audit     enable row level security;
-alter table qj_settings  enable row level security;
-alter table qj_units     enable row level security;
-alter table qj_checkins  enable row level security;
-alter table qj_motions   enable row level security;
-alter table qj_serials   enable row level security;
-alter table qj_votes     enable row level security;
-alter table qj_cands     enable row level security;
-alter table qj_tally     enable row level security;
-alter table qj_heartbeat enable row level security;
+do $$ declare t text; begin
+  foreach t in array array['qj_fail','qj_audit','qj_settings','qj_units','qj_checkins','qj_motions','qj_serials','qj_votes','qj_cands','qj_tally','qj_tally_log','qj_heartbeat','qj_sessions'] loop
+    execute format('alter table %I enable row level security', t);
+    execute format('revoke all on table %I from anon, authenticated', t);
+  end loop;
+end $$;
+revoke all on all sequences in schema public from anon, authenticated;
 
--- ── 權限 ────────────────────────────────────────────────
-drop function if exists qj_need(text, boolean);
-drop function if exists qj_uncheck(text, text, text);
-drop function if exists qj_vote_del(text, text, text);
-
-create or replace function qj_ip() returns text
-language plpgsql stable as $$
-declare h json;
-begin
-  begin h := current_setting('request.headers', true)::json; exception when others then h := null; end;
-  return coalesce(h->>'cf-connecting-ip', nullif(trim(split_part(coalesce(h->>'x-forwarded-for',''), ',', 1)), ''), 'local');
+-- ── 先移除所有舊版函式（參數有變，避免新舊並存）─────────────
+do $$ declare r record; begin
+  for r in select p.oid::regprocedure as sig from pg_proc p
+            where p.pronamespace = 'public'::regnamespace and p.proname like 'qj\_%' loop
+    execute 'drop function ' || r.sig;
+  end loop;
 end $$;
 
-create or replace function qj_role(p_pin text) returns text
-language plpgsql security definer set search_path = public, extensions as $$
+-- ── 內部函式（不開放給網頁）───────────────────────────────
+create function qj_ip() returns text
+language plpgsql stable set search_path = public, extensions, pg_temp as $$
+declare h json; ip text;
+begin
+  begin h := current_setting('request.headers', true)::json; exception when others then h := null; end;
+  ip := coalesce(nullif(trim(h->>'cf-connecting-ip'), ''), nullif(trim(split_part(coalesce(h->>'x-forwarded-for',''), ',', 1)), ''), 'local');
+  -- IPv6 以 /64 為單位計算，避免同一條線路輪換位址
+  if position(':' in ip) > 0 then ip := array_to_string((string_to_array(ip, ':'))[1:4], ':') || '::/64'; end if;
+  return left(ip, 60);
+end $$;
+
+-- 只接受 POST：GET 是唯讀交易，寫不進失敗紀錄，會讓防猜密碼失效
+create function qj_post_only() returns void
+language plpgsql set search_path = public, extensions, pg_temp as $$
+begin
+  if current_setting('transaction_read_only', true) = 'on' then
+    raise exception 'POST only' using errcode = '25006';
+  end if;
+end $$;
+
+create function qj_role(p_pin text) returns text
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
 declare s qj_settings;
 begin
   select * into s from qj_settings where id = 1;
@@ -135,313 +179,527 @@ begin
   return null;
 end $$;
 
-create or replace function qj_locked() returns boolean
-language sql security definer set search_path = public as $$
+create function qj_locked() returns boolean
+language sql security definer set search_path = public, extensions, pg_temp as $$
   select count(*) >= 10 from qj_fail where ip = qj_ip() and at > now() - interval '15 minutes'
 $$;
 
--- 回傳角色；密碼錯、被鎖住、或權限不足時回傳 null（並記錄失敗）
-create or replace function qj_auth(p_pin text, p_admin boolean) returns text
-language plpgsql security definer set search_path = public, extensions as $$
-declare r text;
+create function qj_fail_add() returns void
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
 begin
-  if qj_locked() then return null; end if;
-  r := qj_role(p_pin);
-  if r is null then
-    insert into qj_fail(ip) values (qj_ip());
-    delete from qj_fail where at < now() - interval '1 day';
-    return null;
-  end if;
-  if p_admin and r <> 'admin' then return null; end if;
-  return r;
+  insert into qj_fail(ip) values (qj_ip());
+  delete from qj_fail where at < now() - interval '1 day';
 end $$;
 
--- 第一次設定密碼；之後要改密碼需提供舊的管理密碼
-create or replace function qj_setup(p_admin text, p_staff text, p_old text default null) returns text
-language plpgsql security definer set search_path = public, extensions as $$
-declare s qj_settings;
+-- 驗證登入憑證；無效、過期或權限不足時回傳空白列（id 為 null）
+create function qj_auth(p_tok text, p_admin boolean) returns qj_sessions
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions;
 begin
-  select * into s from qj_settings where id = 1;
-  if s.admin_hash is not null and qj_auth(p_old, true) is null then
-    return case when qj_locked() then 'locked' else 'denied' end;
-  end if;
-  if length(coalesce(p_admin,'')) < 8 or length(coalesce(p_staff,'')) < 6 then
-    raise exception '管理密碼至少 8 碼、報到 PIN 至少 6 碼';
-  end if;
-  if p_admin = p_staff then raise exception '兩組密碼不能相同'; end if;
-  update qj_settings set admin_hash = crypt(p_admin, gen_salt('bf')),
-                         staff_hash = crypt(p_staff, gen_salt('bf')), updated_at = now() where id = 1;
-  return 'ok';
+  if p_tok is null or length(p_tok) < 32 then return null; end if;
+  select * into s from qj_sessions
+   where token_hash = encode(digest(p_tok, 'sha256'), 'hex') and created_at > now() - interval '30 days';
+  if not found then return null; end if;
+  if p_admin and s.role <> 'admin' then return null; end if;
+  return s;
 end $$;
 
-create or replace function qj_status() returns jsonb
-language sql security definer set search_path = public as $$
+create function qj_closed() returns boolean
+language sql security definer set search_path = public, extensions, pg_temp as $$
+  select coalesce((conf->>'closed')::boolean, false) from qj_settings where id = 1
+$$;
+
+create function qj_log(s qj_sessions, p_st text, p_action text, p_target text, p_detail jsonb) returns void
+language sql security definer set search_path = public, extensions, pg_temp as $$
+  insert into qj_audit(role, st, action, target, detail, sid, dev, ip)
+  values (s.role, left(p_st, 20), p_action, left(p_target, 80), p_detail, s.id, s.dev, qj_ip())
+$$;
+
+create function qj_num(j jsonb, k text, d numeric) returns numeric
+language sql immutable set search_path = public, extensions, pg_temp as $$
+  select case when jsonb_typeof(j->k) = 'number' then (j->>k)::numeric else d end
+$$;
+
+-- 用戶端時間只在合理範圍內採用（離線補傳需要），否則用伺服器時間
+create function qj_at(p_at timestamptz) returns timestamptz
+language sql stable set search_path = public, extensions, pg_temp as $$
+  select case when p_at is null or p_at > now() + interval '5 minutes' or p_at < now() - interval '18 hours' then now() else p_at end
+$$;
+
+-- 重算同一位代理人的 1/5 上限：依報到先後，超過的部分標示不計入
+create function qj_px_recalc(p_key text) returns void
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare tot_n int; tot_s numeric; n int := 0; sh numeric := 0; r record; ex boolean;
+begin
+  if coalesce(p_key, '') = '' then return; end if;
+  select count(*), coalesce(sum(share), 0) into tot_n, tot_s from qj_units;
+  for r in select k.unit_id, u.share from qj_checkins k join qj_units u on u.id = k.unit_id
+            where k.proxy and k.proxy_key = p_key and k.in_at is not null order by k.in_at, k.unit_id loop
+    ex := (n + 1) > tot_n / 5.0 or (sh + r.share) > tot_s / 5.0;
+    if not ex then n := n + 1; sh := sh + r.share; end if;
+    update qj_checkins set excess = ex where unit_id = r.unit_id and excess is distinct from ex;
+  end loop;
+end $$;
+
+-- ── 登入、密碼 ───────────────────────────────────────────
+create function qj_status() returns jsonb
+language sql security definer set search_path = public, extensions, pg_temp as $$
   select jsonb_build_object('ready', admin_hash is not null) from qj_settings where id = 1
 $$;
 
-create or replace function qj_login(p_pin text) returns text
-language plpgsql security definer set search_path = public, extensions as $$
+-- 第一次設定密碼；之後要改密碼需提供目前的管理密碼。改密碼後所有裝置都要重新登入。
+create function qj_setup(p_admin text, p_staff text, p_old text default null) returns text
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_settings; first boolean;
 begin
-  if qj_locked() then return 'locked'; end if;
-  return qj_auth(p_pin, false);
-end $$;
-
--- ── 讀取全部狀態（報到站每幾秒輪詢一次）────────────────
-create or replace function qj_state(p_pin text) returns jsonb
-language plpgsql security definer set search_path = public, extensions as $$
-declare r text := qj_auth(p_pin, false);
-begin
-  if r is null then return null; end if;
-  return jsonb_build_object(
-    'role', r,
-    'now', now(),
-    'conf', (select conf from qj_settings where id = 1),
-    'units', coalesce((select jsonb_agg(jsonb_build_object('id',id,'b',bldg,'u',unit,'s',share,'t',token,'i',intent,'pp',pre_proxy) order by sort, id) from qj_units), '[]'),
-    'ck', coalesce((select jsonb_agg(to_jsonb(c) - 'updated_at') from qj_checkins c), '[]'),
-    'motions', coalesce((select jsonb_agg(to_jsonb(m) order by m.kind, m.seq) from qj_motions m), '[]'),
-    'votes', coalesce((select jsonb_agg(jsonb_build_object('m',motion_id,'k',bkey,'c',choice,'s',share,'u',unit_id,'st',st,'at',at)) from qj_votes), '[]'),
-    'cands', coalesce((select jsonb_agg(jsonb_build_object('id',c.id,'b',c.bldg,'l',c.label,'q',c.seq,'n',coalesce(t.n,0)) order by c.bldg, c.seq) from qj_cands c left join qj_tally t on t.cand_id = c.id), '[]'),
-    'serials', (select count(*) from qj_serials),
-    'hb', (select max(at) from qj_heartbeat),
-    'audit', case when r = 'admin' then coalesce((select jsonb_agg(jsonb_build_object('at',at,'role',role,'st',st,'a',action,'t',target,'d',detail) order by at desc) from (select * from qj_audit order by at desc limit 300) x), '[]') else '[]'::jsonb end
-  );
-end $$;
-
--- ── 管理：設定、名冊、意願、議案、候選人 ─────────────────
-create or replace function qj_conf_save(p_pin text, p_conf jsonb) returns text
-language plpgsql security definer set search_path = public, extensions as $$
-begin
-  if qj_auth(p_pin, true) is null then return null; end if;
-  update qj_settings set conf = coalesce(p_conf,'{}'::jsonb), updated_at = now() where id = 1;
+  perform qj_post_only();
+  select * into s from qj_settings where id = 1;
+  first := s.admin_hash is null;
+  if not first then
+    if qj_locked() then return 'locked'; end if;
+    if coalesce(qj_role(p_old), '') <> 'admin' then perform qj_fail_add(); return 'denied'; end if;
+  end if;
+  if length(coalesce(p_admin,'')) < 10 or length(coalesce(p_staff,'')) < 8 then
+    raise exception '管理密碼至少 10 碼、報到 PIN 至少 8 碼';
+  end if;
+  if p_admin !~ '[A-Za-z]' or p_admin !~ '[0-9]' or p_staff !~ '[A-Za-z]' or p_staff !~ '[0-9]' then
+    raise exception '兩組密碼都要同時包含英文字母和數字';
+  end if;
+  if p_admin = p_staff then raise exception '兩組密碼不能相同'; end if;
+  update qj_settings set admin_hash = crypt(p_admin, gen_salt('bf', 10)),
+                         staff_hash = crypt(p_staff, gen_salt('bf', 10)), updated_at = now() where id = 1;
+  delete from qj_sessions;
+  insert into qj_audit(role, action, ip) values ('admin', case when first then '初次設定密碼' else '變更密碼' end, qj_ip());
   return 'ok';
 end $$;
 
--- p_rows: [{id,b,u,s,k,sort}]；已存在的戶保留原本的 QR 亂數碼，不在名單內的戶會被刪除
-create or replace function qj_units_import(p_pin text, p_rows jsonb) returns int
-language plpgsql security definer set search_path = public, extensions as $$
-declare x jsonb; n int := 0;
+-- 登入：回傳 {r:'ok', role, token}、{r:'locked'} 或 {r:'bad'}
+create function qj_login(p_pin text, p_dev text default null) returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare r text; tok text; s qj_sessions;
 begin
-  if qj_auth(p_pin, true) is null then return null; end if;
-  insert into qj_audit(role, st, action, target, detail) values ('admin', null, '匯入名冊', null,
-    jsonb_build_object('戶數', jsonb_array_length(p_rows), '刪除', (select count(*) from qj_units where id not in (select e->>'id' from jsonb_array_elements(p_rows) e))));
+  perform qj_post_only();
+  if qj_locked() then return jsonb_build_object('r', 'locked'); end if;
+  -- 全系統短時間內失敗太多次時放慢速度
+  if (select count(*) from qj_fail where at > now() - interval '15 minutes') > 200 then perform pg_sleep(0.5); end if;
+  r := qj_role(p_pin);
+  if r is null then perform qj_fail_add(); return jsonb_build_object('r', 'bad'); end if;
+  tok := encode(gen_random_bytes(24), 'hex');
+  insert into qj_sessions(token_hash, role, dev, ip)
+  values (encode(digest(tok, 'sha256'), 'hex'), r, left(regexp_replace(coalesce(p_dev, ''), '[^A-Za-z0-9]', '', 'g'), 8), qj_ip())
+  returning * into s;
+  delete from qj_sessions where created_at < now() - interval '30 days';
+  perform qj_log(s, null, '登入', null, null);
+  return jsonb_build_object('r', 'ok', 'role', r, 'token', tok);
+end $$;
+
+create function qj_logout(p_tok text) returns text
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+begin
+  delete from qj_sessions where token_hash = encode(digest(coalesce(p_tok, ''), 'sha256'), 'hex');
+  return 'ok';
+end $$;
+
+-- ── 讀取全部狀態（報到站每幾秒輪詢一次）────────────────
+-- 工作人員只拿得到各議案的彙總和自己這支裝置掃的票；逐票明細只給管理員。
+create function qj_state(p_tok text) returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, false); cfg qj_settings;
+begin
+  if s.id is null then return null; end if;
+  select * into cfg from qj_settings where id = 1;
+  return jsonb_build_object(
+    'role', s.role, 'sid', s.id,
+    'now', now(),
+    'conf', cfg.conf,
+    'xkey', cfg.xkey,
+    'units', coalesce((select jsonb_agg(jsonb_build_object('id',id,'b',bldg,'u',unit,'s',share,'t',token,'bt',btoken,'i',intent,'pp',pre_proxy) order by sort, id) from qj_units), '[]'),
+    'ck', coalesce((select jsonb_agg(to_jsonb(c) - 'updated_at') from qj_checkins c), '[]'),
+    'motions', coalesce((select jsonb_agg(to_jsonb(m) order by m.kind, m.seq) from qj_motions m), '[]'),
+    'votes', coalesce((select jsonb_agg(jsonb_build_object('m',motion_id,'k',bkey,'c',choice,'s',share,'u',unit_id,'st',st,'at',at,'mine',sid = s.id))
+                         from qj_votes where s.role = 'admin' or sid = s.id), '[]'),
+    'agg', coalesce((select jsonb_object_agg(x.motion_id, x.a) from (
+        select v.motion_id, jsonb_build_object(
+          'Y', jsonb_build_object('n', count(*) filter (where v.ok and v.choice = 'Y'), 's', coalesce(sum(v.share) filter (where v.ok and v.choice = 'Y'), 0)),
+          'N', jsonb_build_object('n', count(*) filter (where v.ok and v.choice = 'N'), 's', coalesce(sum(v.share) filter (where v.ok and v.choice = 'N'), 0)),
+          'A', jsonb_build_object('n', count(*) filter (where v.ok and v.choice = 'A'), 's', coalesce(sum(v.share) filter (where v.ok and v.choice = 'A'), 0)),
+          'X', jsonb_build_object('n', count(*) filter (where v.ok and v.choice = 'X'), 's', coalesce(sum(v.share) filter (where v.ok and v.choice = 'X'), 0)),
+          'tot', count(*) filter (where v.ok), 'excl', count(*) filter (where not v.ok)) as a
+        from (select q.*, (q.unit_id is null or exists (select 1 from qj_checkins k where k.unit_id = q.unit_id and k.in_at is not null and not k.excess)) as ok
+                from qj_votes q) v
+        group by v.motion_id) x), '{}'),
+    'cands', coalesce((select jsonb_agg(jsonb_build_object('id',c.id,'b',c.bldg,'l',c.label,'q',c.seq,'n',coalesce(t.n,0)) order by c.bldg, c.seq) from qj_cands c left join qj_tally t on t.cand_id = c.id), '[]'),
+    'serials', (select count(*) from qj_serials),
+    'hb', (select max(at) from qj_heartbeat where ok),
+    'hbany', (select max(at) from qj_heartbeat),
+    'audit', case when s.role = 'admin' then coalesce((select jsonb_agg(jsonb_build_object('at',at,'role',role,'st',st,'a',action,'t',target,'d',detail,'dev',dev) order by at desc, id desc) from (select * from qj_audit order by at desc, id desc limit 300) x), '[]') else '[]'::jsonb end
+  );
+end $$;
+
+-- 完整操作紀錄（管理員下載用）
+create function qj_audit_all(p_tok text) returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, true);
+begin
+  if s.id is null then return null; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('at',at,'role',role,'st',st,'a',action,'t',target,'d',detail,'dev',dev,'ip',ip) order by at, id) from qj_audit), '[]');
+end $$;
+
+-- ── 管理：設定、封存、名冊、意願、議案、候選人 ─────────────
+create function qj_conf_save(p_tok text, p_conf jsonb) returns text
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, true); old jsonb; nc jsonb; seats jsonb;
+begin
+  if s.id is null then return null; end if;
+  if qj_closed() then raise exception '會議已封存，要修改請先解除封存'; end if;
+  if jsonb_typeof(p_conf) is distinct from 'object' then raise exception '設定格式不正確'; end if;
+  select conf into old from qj_settings where id = 1;
+  select coalesce(jsonb_object_agg(left(e.key, 10), greatest(0, least(99, (e.value #>> '{}')::numeric::int))), '{}') into seats
+    from jsonb_each(case when jsonb_typeof(p_conf->'seats') = 'object' then p_conf->'seats' else '{}'::jsonb end) e
+   where jsonb_typeof(e.value) = 'number';
+  nc := jsonb_build_object(
+    'salt', coalesce(nullif(old->>'salt', ''), left(regexp_replace(coalesce(p_conf->>'salt', ''), '[^A-Za-z0-9]', '', 'g'), 40)),
+    'title', left(coalesce(nullif(trim(p_conf->>'title'), ''), '區分所有權人會議'), 80),
+    'rule', case when p_conf->>'rule' in ('31', '32', 'c') then p_conf->>'rule' else '31' end,
+    'cp', greatest(0, least(100, qj_num(p_conf, 'cp', 66.67))), 'cs', greatest(0, least(100, qj_num(p_conf, 'cs', 66.67))),
+    'vp', greatest(0, least(100, qj_num(p_conf, 'vp', 75))), 'vs', greatest(0, least(100, qj_num(p_conf, 'vs', 75))),
+    'mode', case when p_conf->>'mode' in ('named', 'anon') then p_conf->>'mode' else 'named' end,
+    'feeSelf', greatest(0, qj_num(p_conf, 'feeSelf', 0)), 'feeProxy', greatest(0, qj_num(p_conf, 'feeProxy', 0)),
+    'tempN', greatest(0, least(9, qj_num(p_conf, 'tempN', 3)::int)),
+    'seats', seats, 'closed', false);
+  if (nc->>'mode') is distinct from coalesce(old->>'mode', 'named') and exists (select 1 from qj_votes) then
+    raise exception '已經開始計票，不能更改記名／無記名';
+  end if;
+  update qj_settings set conf = nc, updated_at = now() where id = 1;
+  perform qj_log(s, null, '修改會議設定', null, jsonb_build_object('前', old - 'salt', '後', nc - 'salt'));
+  return 'ok';
+end $$;
+
+-- 封存／解除封存：封存後不能再報到、計票、唱票或修改資料
+create function qj_close(p_tok text, p_closed boolean) returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, true); d jsonb;
+begin
+  if s.id is null then return null; end if;
+  d := jsonb_build_object(
+    '報到', (select count(*) from qj_checkins where in_at is not null),
+    '票', (select count(*) from qj_votes),
+    '唱票', (select coalesce(sum(n), 0) from qj_tally),
+    'sha256', encode(digest(
+      coalesce((select string_agg((to_jsonb(c) - 'updated_at')::text, '' order by c.unit_id) from qj_checkins c), '') || '|' ||
+      coalesce((select string_agg(to_jsonb(v)::text, '' order by v.motion_id, v.bkey) from qj_votes v), '') || '|' ||
+      coalesce((select string_agg(to_jsonb(t)::text, '' order by t.cand_id) from qj_tally t), ''), 'sha256'), 'hex'));
+  update qj_settings set conf = conf || jsonb_build_object('closed', coalesce(p_closed, true)), updated_at = now() where id = 1;
+  perform qj_log(s, null, case when coalesce(p_closed, true) then '封存會議' else '解除封存' end, null, d);
+  return d;
+end $$;
+
+-- p_rows: [{id,b,u,s,sort}]；已存在的戶保留原本的 QR 亂數碼，不在名單內的戶會被刪除
+-- p_regen = true：全部重產 QR（新一屆會議用；已印的標籤和選票全部作廢）
+create function qj_units_import(p_tok text, p_rows jsonb, p_regen boolean default false) returns int
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, true); x jsonb; n int := 0;
+begin
+  if s.id is null then return null; end if;
+  if qj_closed() then raise exception '會議已封存，要修改請先解除封存'; end if;
+  if jsonb_typeof(p_rows) is distinct from 'array' then raise exception '名冊格式不正確'; end if;
+  if exists (select 1 from jsonb_array_elements(p_rows) e where coalesce(e->>'id', '') = '' or coalesce(e->>'b', '') = '' or jsonb_typeof(e->'s') <> 'number' or (e->>'s')::numeric <= 0) then
+    raise exception '名冊有空白的戶別或不正確的持分';
+  end if;
+  if coalesce(p_regen, false) and (exists (select 1 from qj_checkins) or exists (select 1 from qj_votes)) then
+    raise exception '已有報到或計票紀錄，不能重產 QR；請先清除';
+  end if;
+  perform qj_log(s, null, '匯入名冊', null,
+    jsonb_build_object('戶數', jsonb_array_length(p_rows), '重產QR', coalesce(p_regen, false),
+      '刪除', (select count(*) from qj_units where id not in (select e->>'id' from jsonb_array_elements(p_rows) e))));
   delete from qj_units where id not in (select e->>'id' from jsonb_array_elements(p_rows) e);
   for x in select * from jsonb_array_elements(p_rows) loop
-    insert into qj_units(id, bldg, unit, share, token, owner_key, sort)
-    values (x->>'id', x->>'b', x->>'u', (x->>'s')::numeric, encode(gen_random_bytes(6),'hex'), null, coalesce((x->>'sort')::int,0))
+    insert into qj_units(id, bldg, unit, share, token, btoken, owner_key, sort)
+    values (left(x->>'id', 40), left(x->>'b', 10), left(x->>'u', 30), (x->>'s')::numeric,
+            encode(gen_random_bytes(6),'hex'), encode(gen_random_bytes(6),'hex'), null, coalesce((x->>'sort')::int,0))
     on conflict (id) do update set bldg = excluded.bldg, unit = excluded.unit, share = excluded.share,
       owner_key = null, sort = excluded.sort;
     n := n + 1;
   end loop;
+  if coalesce(p_regen, false) then
+    update qj_units set token = encode(gen_random_bytes(6),'hex'), btoken = encode(gen_random_bytes(6),'hex');
+  end if;
   return n;
 end $$;
 
-create or replace function qj_intent(p_pin text, p_unit text, p_intent text, p_pre jsonb) returns text
-language plpgsql security definer set search_path = public, extensions as $$
+create function qj_intent(p_tok text, p_unit text, p_intent text, p_pre jsonb) returns text
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, true);
 begin
-  if qj_auth(p_pin, true) is null then return null; end if;
-  update qj_units set intent = coalesce(p_intent,''), pre_proxy = p_pre where id = p_unit;
+  if s.id is null then return null; end if;
+  if qj_closed() then raise exception '會議已封存，要修改請先解除封存'; end if;
+  if coalesce(p_intent, '') not in ('', 'self', 'proxy', 'no') then raise exception '意願格式不正確'; end if;
+  update qj_units set intent = coalesce(p_intent,''),
+    pre_proxy = case when p_pre is null then null else jsonb_build_object('rel', left(p_pre->>'rel', 30), 'key', left(p_pre->>'key', 80), 'label', left(p_pre->>'label', 40)) end
+   where id = p_unit;
+  perform qj_log(s, null, '意願登記', p_unit, jsonb_build_object('意願', coalesce(p_intent, ''), '委託關係', p_pre->>'rel'));
   return 'ok';
 end $$;
 
-create or replace function qj_motions_save(p_pin text, p_rows jsonb) returns int
-language plpgsql security definer set search_path = public, extensions as $$
-declare x jsonb; n int := 0;
+create function qj_motions_save(p_tok text, p_rows jsonb) returns int
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, true); x jsonb; n int := 0; old jsonb;
 begin
-  if qj_auth(p_pin, true) is null then return null; end if;
+  if s.id is null then return null; end if;
+  if qj_closed() then raise exception '會議已封存，要修改請先解除封存'; end if;
+  if jsonb_typeof(p_rows) is distinct from 'array' then raise exception '議案格式不正確'; end if;
+  if exists (select 1 from jsonb_array_elements(p_rows) e where (e->>'id') !~ '^[MT][0-9]{1,2}$' or (e->>'kind') not in ('motion', 'temp')) then
+    raise exception '議案編號格式不正確';
+  end if;
+  if exists (select 1 from qj_votes v where v.motion_id not in (select e->>'id' from jsonb_array_elements(p_rows) e)) then
+    raise exception '已經有票的議案不能刪除';
+  end if;
+  select coalesce(jsonb_agg(jsonb_build_object('id', id, 'title', title) order by kind, seq), '[]') into old from qj_motions;
   delete from qj_motions where id not in (select e->>'id' from jsonb_array_elements(p_rows) e);
   for x in select * from jsonb_array_elements(p_rows) loop
-    insert into qj_motions(id, seq, title, kind) values (x->>'id', (x->>'seq')::int, x->>'title', x->>'kind')
+    insert into qj_motions(id, seq, title, kind) values (x->>'id', (x->>'seq')::int, left(coalesce(x->>'title', ''), 300), x->>'kind')
     on conflict (id) do update set seq = excluded.seq, title = excluded.title, kind = excluded.kind;
     n := n + 1;
   end loop;
+  perform qj_log(s, null, '修改議案', null, jsonb_build_object('前', old,
+    '後', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'title', title) order by kind, seq), '[]') from qj_motions)));
   return n;
 end $$;
 
--- 臨時動議的案由可由報到站現場輸入
-create or replace function qj_motion_title(p_pin text, p_id text, p_title text) returns text
-language plpgsql security definer set search_path = public, extensions as $$
+-- 臨時動議的案由可由報到站現場輸入；開始計票後只有管理員能改
+create function qj_motion_title(p_tok text, p_id text, p_title text) returns text
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, false); old text;
 begin
-  if qj_auth(p_pin, false) is null then return null; end if;
-  update qj_motions set title = p_title where id = p_id and kind = 'temp';
+  if s.id is null then return null; end if;
+  if qj_closed() then return 'closed'; end if;
+  select title into old from qj_motions where id = p_id and kind = 'temp';
+  if not found then return 'bad'; end if;
+  if s.role <> 'admin' and exists (select 1 from qj_votes where motion_id = p_id) then return 'locked'; end if;
+  update qj_motions set title = left(coalesce(p_title, ''), 300) where id = p_id and kind = 'temp';
+  perform qj_log(s, null, '修改臨時動議案由', p_id, jsonb_build_object('前', old, '後', left(coalesce(p_title, ''), 300)));
   return 'ok';
 end $$;
 
--- 產生無記名選票流水號：p_shares 是每張票的持分
-create or replace function qj_serials_make(p_pin text, p_motion text, p_shares numeric[]) returns jsonb
-language plpgsql security definer set search_path = public, extensions as $$
-declare v numeric; out jsonb := '[]'::jsonb; s text;
+-- 產生無記名選票流水號：p_shares 是每張票的持分。重新產生會讓先前印好的選票作廢。
+create function qj_serials_make(p_tok text, p_motion text, p_shares numeric[]) returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, true); v numeric; out jsonb := '[]'::jsonb; sn text; had int;
 begin
-  if qj_auth(p_pin, true) is null then return null; end if;
+  if s.id is null then return null; end if;
+  if qj_closed() then raise exception '會議已封存，要修改請先解除封存'; end if;
+  if not exists (select 1 from qj_motions where id = p_motion) then raise exception '沒有這個議案'; end if;
   if exists (select 1 from qj_votes where motion_id = p_motion) then
     raise exception '此案已開始計票，不能重印無記名選票';
   end if;
+  select count(*) into had from qj_serials where motion = p_motion;
   delete from qj_serials where motion = p_motion;
   foreach v in array p_shares loop
-    s := encode(gen_random_bytes(5),'hex');
-    insert into qj_serials(serial, motion, share) values (s, p_motion, v);
-    out := out || jsonb_build_array(jsonb_build_array(s, v));
+    sn := encode(gen_random_bytes(5),'hex');
+    insert into qj_serials(serial, motion, share) values (sn, p_motion, v);
+    out := out || jsonb_build_array(jsonb_build_array(sn, v));
   end loop;
+  perform qj_log(s, null, '產生無記名流水號', p_motion, jsonb_build_object('張數', coalesce(array_length(p_shares, 1), 0), '作廢舊流水號', had));
   return out;
 end $$;
 
-create or replace function qj_cands_save(p_pin text, p_rows jsonb) returns int
-language plpgsql security definer set search_path = public, extensions as $$
-declare x jsonb; n int := 0;
+create function qj_cands_save(p_tok text, p_rows jsonb) returns int
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, true); x jsonb; n int := 0; old jsonb;
 begin
-  if qj_auth(p_pin, true) is null then return null; end if;
+  if s.id is null then return null; end if;
+  if qj_closed() then raise exception '會議已封存，要修改請先解除封存'; end if;
+  if jsonb_typeof(p_rows) is distinct from 'array' then raise exception '候選人格式不正確'; end if;
+  if exists (select 1 from jsonb_array_elements(p_rows) e where (e->>'id') !~ '^[A-Za-z0-9]{1,24}$' or coalesce(e->>'b', '') = '') then
+    raise exception '候選人格式不正確';
+  end if;
+  select coalesce(jsonb_agg(jsonb_build_object('b', c.bldg, 'l', c.label, '票', coalesce(t.n, 0)) order by c.bldg, c.seq), '[]') into old
+    from qj_cands c left join qj_tally t on t.cand_id = c.id;
   delete from qj_cands where id not in (select e->>'id' from jsonb_array_elements(p_rows) e);
   for x in select * from jsonb_array_elements(p_rows) loop
-    insert into qj_cands(id, bldg, label, seq) values (x->>'id', x->>'b', x->>'l', (x->>'q')::int)
+    insert into qj_cands(id, bldg, label, seq) values (x->>'id', left(x->>'b', 10), left(coalesce(x->>'l', ''), 60), coalesce((x->>'q')::int, 0))
     on conflict (id) do update set bldg = excluded.bldg, label = excluded.label, seq = excluded.seq;
     n := n + 1;
   end loop;
+  perform qj_log(s, null, '修改候選人', null, jsonb_build_object('前', old, '後人數', n));
   return n;
 end $$;
 
-create or replace function qj_reset(p_pin text, p_what text) returns text
-language plpgsql security definer set search_path = public, extensions as $$
+create function qj_reset(p_tok text, p_what text) returns text
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, true);
 begin
-  if qj_auth(p_pin, true) is null then return null; end if;
-  insert into qj_audit(role, action, target, detail) values ('admin', '清除', p_what,
-    jsonb_build_object('報到', (select count(*) from qj_checkins), '票', (select count(*) from qj_votes)));
+  if s.id is null then return null; end if;
+  if qj_closed() then raise exception '會議已封存，要修改請先解除封存'; end if;
+  if p_what not in ('checkins', 'votes', 'tally', 'all') then raise exception '不支援的清除項目'; end if;
+  perform qj_log(s, null, '清除', p_what,
+    jsonb_build_object('報到', (select count(*) from qj_checkins), '票', (select count(*) from qj_votes), '唱票', (select coalesce(sum(n), 0) from qj_tally)));
   if p_what in ('checkins','all') then delete from qj_checkins; end if;
   if p_what in ('votes','all') then delete from qj_votes; end if;
-  if p_what in ('tally','all') then delete from qj_tally; end if;
+  if p_what in ('tally','all') then delete from qj_tally; delete from qj_tally_log; end if;
   return 'ok';
 end $$;
 
 -- ── 報到站：簽到、簽退、取消 ─────────────────────────────
 -- p_proxy: null（本人）或 {rel, key, label}
-create or replace function qj_checkin(p_pin text, p_unit text, p_at timestamptz, p_st text, p_proxy jsonb) returns jsonb
-language plpgsql security definer set search_path = public, extensions as $$
-declare c qj_checkins; tot_n int; tot_s numeric; my_s numeric; px_n int; px_s numeric; ex boolean := false;
+create function qj_checkin(p_tok text, p_unit text, p_at timestamptz, p_st text, p_proxy jsonb) returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, false); c qj_checkins; ex boolean := false; px boolean; k text;
 begin
-  if qj_auth(p_pin, false) is null then return null; end if;
+  if s.id is null then return null; end if;
+  if qj_closed() then return jsonb_build_object('r','closed'); end if;
+  perform pg_advisory_xact_lock(hashtext('qj_checkins'));   -- 多站同時報到時排隊處理
   select * into c from qj_checkins where unit_id = p_unit;
   if found and c.in_at is not null then
     return jsonb_build_object('r','dup','st',c.in_st,'at',c.in_at);
   end if;
-  select share into my_s from qj_units where id = p_unit;
-  if my_s is null then return jsonb_build_object('r','bad'); end if;
-  if p_proxy is not null and coalesce(p_proxy->>'key','') <> '' then
-    select count(*), coalesce(sum(share),0) into tot_n, tot_s from qj_units;
-    select count(*), coalesce(sum(u.share),0) into px_n, px_s
-      from qj_checkins k join qj_units u on u.id = k.unit_id
-     where k.proxy and not k.excess and k.proxy_key = p_proxy->>'key';
-    ex := (px_n + 1) > tot_n / 5.0 or (px_s + my_s) > tot_s / 5.0;
-  end if;
+  if not exists (select 1 from qj_units where id = p_unit) then return jsonb_build_object('r','bad'); end if;
+  px := p_proxy is not null and jsonb_typeof(p_proxy) = 'object';
+  k := case when px then left(coalesce(p_proxy->>'key', ''), 80) else null end;
   insert into qj_checkins(unit_id, in_at, in_st, proxy, proxy_rel, proxy_key, proxy_label, excess)
-  values (p_unit, coalesce(p_at, now()), p_st, p_proxy is not null, p_proxy->>'rel', p_proxy->>'key', p_proxy->>'label', ex)
-  on conflict (unit_id) do update set in_at = excluded.in_at, in_st = excluded.in_st, proxy = excluded.proxy,
+  values (p_unit, qj_at(p_at), left(p_st, 20), px, case when px then left(p_proxy->>'rel', 30) end, k, case when px then left(p_proxy->>'label', 40) end, false)
+  on conflict (unit_id) do update set in_at = excluded.in_at, in_st = excluded.in_st, out_at = null, out_st = null, proxy = excluded.proxy,
     proxy_rel = excluded.proxy_rel, proxy_key = excluded.proxy_key, proxy_label = excluded.proxy_label,
-    excess = excluded.excess, updated_at = now();
+    excess = false, updated_at = now();
+  if coalesce(k, '') <> '' then
+    perform qj_px_recalc(k);
+    select excess into ex from qj_checkins where unit_id = p_unit;
+  end if;
   return jsonb_build_object('r','ok','excess',ex);
 end $$;
 
-create or replace function qj_checkout(p_pin text, p_unit text, p_at timestamptz, p_st text) returns jsonb
-language plpgsql security definer set search_path = public, extensions as $$
-declare c qj_checkins;
+create function qj_checkout(p_tok text, p_unit text, p_at timestamptz, p_st text) returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, false); c qj_checkins;
 begin
-  if qj_auth(p_pin, false) is null then return null; end if;
+  if s.id is null then return null; end if;
+  if qj_closed() then return jsonb_build_object('r','closed'); end if;
   select * into c from qj_checkins where unit_id = p_unit;
   if not found or c.in_at is null then return jsonb_build_object('r','noin'); end if;
   if c.out_at is not null then return jsonb_build_object('r','dup','at',c.out_at); end if;
-  update qj_checkins set out_at = coalesce(p_at, now()), out_st = p_st, updated_at = now() where unit_id = p_unit;
+  update qj_checkins set out_at = qj_at(p_at), out_st = left(p_st, 20), updated_at = now() where unit_id = p_unit;
   return jsonb_build_object('r','ok');
 end $$;
 
-create or replace function qj_uncheck(p_pin text, p_unit text, p_what text, p_st text default null) returns text
-language plpgsql security definer set search_path = public, extensions as $$
-declare r text := qj_auth(p_pin, false); c qj_checkins;
+-- 取消報到後，該戶已掃的票會留著但不計入（重新報到就恢復計入）；同一代理人的 1/5 上限會重算
+create function qj_uncheck(p_tok text, p_unit text, p_what text, p_st text default null) returns text
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, false); c qj_checkins;
 begin
-  if r is null then return null; end if;
+  if s.id is null then return null; end if;
+  if qj_closed() then return 'closed'; end if;
+  perform pg_advisory_xact_lock(hashtext('qj_checkins'));
   select * into c from qj_checkins where unit_id = p_unit;
   if not found then return 'ok'; end if;
-  insert into qj_audit(role, st, action, target, detail) values (r, p_st,
-    case when p_what = 'out' then '取消簽退' else '取消報到' end, p_unit, to_jsonb(c) - 'updated_at');
+  perform qj_log(s, p_st, case when p_what = 'out' then '取消簽退' else '取消報到' end, p_unit,
+    (to_jsonb(c) - 'updated_at') || jsonb_build_object('已掃的票', (select count(*) from qj_votes where unit_id = p_unit)));
   if p_what = 'out' then
     update qj_checkins set out_at = null, out_st = null, updated_at = now() where unit_id = p_unit;
   else
     delete from qj_checkins where unit_id = p_unit;
+    perform qj_px_recalc(c.proxy_key);
   end if;
   return 'ok';
 end $$;
 
 -- ── 計票 ───────────────────────────────────────────────
--- p_key: U:<token>（記名）或 S:<serial>（無記名）
-create or replace function qj_vote(p_pin text, p_motion text, p_key text, p_choice text, p_st text, p_at timestamptz) returns jsonb
-language plpgsql security definer set search_path = public, extensions as $$
-declare v qj_votes; u qj_units; sr qj_serials; sh numeric; uid text;
+-- p_key: B:<選票碼>（記名）或 S:<流水號>（無記名）；只接受跟會議設定相符的那一種
+create function qj_vote(p_tok text, p_motion text, p_key text, p_choice text, p_st text, p_at timestamptz) returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, false); v qj_votes; u qj_units; sr qj_serials; c qj_checkins; sh numeric; uid text; k text; md text;
 begin
-  if qj_auth(p_pin, false) is null then return null; end if;
-  if p_choice not in ('Y','N','A','X') then return jsonb_build_object('r','bad'); end if;
-  select * into v from qj_votes where motion_id = p_motion and bkey = p_key;
-  if found then return jsonb_build_object('r','dup','c',v.choice,'st',v.st); end if;
-  if p_key like 'U:%' then
-    select * into u from qj_units where token = substr(p_key, 3);
+  if s.id is null then return null; end if;
+  if qj_closed() then return jsonb_build_object('r','closed'); end if;
+  if p_choice is null or p_choice not in ('Y','N','A','X') then return jsonb_build_object('r','bad'); end if;
+  if not exists (select 1 from qj_motions where id = p_motion) then return jsonb_build_object('r','bad'); end if;
+  select coalesce(conf->>'mode', 'named') into md from qj_settings where id = 1;
+  if p_key like 'B:%' and md = 'named' then
+    select * into u from qj_units where btoken = substr(p_key, 3);
     if not found then return jsonb_build_object('r','bad'); end if;
-    if not exists (select 1 from qj_checkins where unit_id = u.id and in_at is not null) then
-      return jsonb_build_object('r','noin','u',u.id);
-    end if;
-    sh := u.share; uid := u.id;
-  elsif p_key like 'S:%' then
+    select * into c from qj_checkins where unit_id = u.id and in_at is not null;
+    if not found then return jsonb_build_object('r','noin','u',u.id); end if;
+    if c.excess then return jsonb_build_object('r','excess','u',u.id); end if;
+    sh := u.share; uid := u.id; k := 'U:' || u.id;
+  elsif p_key like 'S:%' and md = 'anon' then
     select * into sr from qj_serials where serial = substr(p_key, 3);
     if not found or sr.motion <> p_motion then return jsonb_build_object('r','bad'); end if;
-    sh := sr.share;
+    sh := sr.share; k := p_key;
   else
     return jsonb_build_object('r','bad');
   end if;
-  insert into qj_votes(motion_id, bkey, choice, share, unit_id, st, at)
-  values (p_motion, p_key, p_choice, sh, uid, p_st, coalesce(p_at, now()));
+  insert into qj_votes(motion_id, bkey, choice, share, unit_id, st, at, sid)
+  values (p_motion, k, p_choice, sh, uid, left(p_st, 20), qj_at(p_at), s.id)
+  on conflict (motion_id, bkey) do nothing;
+  if not found then
+    select * into v from qj_votes where motion_id = p_motion and bkey = k;
+    return jsonb_build_object('r','dup','c',v.choice,'st',v.st,'u',uid);
+  end if;
   return jsonb_build_object('r','ok','s',sh,'u',uid);
 end $$;
 
-create or replace function qj_vote_del(p_pin text, p_motion text, p_key text, p_st text default null) returns text
-language plpgsql security definer set search_path = public, extensions as $$
-declare r text := qj_auth(p_pin, false); v qj_votes;
+-- 工作人員只能刪自己這支裝置掃的票；管理員可以刪任何一張
+create function qj_vote_del(p_tok text, p_motion text, p_key text, p_st text default null) returns text
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, false); v qj_votes;
 begin
-  if r is null then return null; end if;
+  if s.id is null then return null; end if;
+  if qj_closed() then return 'closed'; end if;
   select * into v from qj_votes where motion_id = p_motion and bkey = p_key;
   if not found then return 'ok'; end if;
-  insert into qj_audit(role, st, action, target, detail) values (r, p_st, '刪除選票', p_motion, to_jsonb(v));
+  if s.role <> 'admin' and v.sid is distinct from s.id then return 'denied'; end if;
+  perform qj_log(s, p_st, '刪除選票', p_motion, to_jsonb(v));
   delete from qj_votes where motion_id = p_motion and bkey = p_key;
   return 'ok';
 end $$;
 
--- ── 選舉唱票 ───────────────────────────────────────────
-create or replace function qj_tally(p_pin text, p_cand text, p_delta int) returns int
-language plpgsql security definer set search_path = public, extensions as $$
-declare n int;
+-- ── 選舉唱票：一次只能 +1 或 −1，每一筆都留紀錄 ─────────────
+-- 回傳目前票數；封存回 -1；參數不對回 null
+create function qj_tally(p_tok text, p_cand text, p_delta int, p_st text default null) returns int
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, false); n int;
 begin
-  if qj_auth(p_pin, false) is null then return null; end if;
-  if p_delta < 0 then insert into qj_audit(role, action, target, detail) values ('staff', '唱票減一', p_cand, null); end if;
-  insert into qj_tally(cand_id, n) values (p_cand, greatest(0, p_delta))
-  on conflict (cand_id) do update set n = greatest(0, qj_tally.n + p_delta)
-  returning qj_tally.n into n;
+  if s.id is null then return null; end if;
+  if qj_closed() then return -1; end if;
+  if p_delta is null or p_delta not in (1, -1) then return null; end if;
+  if not exists (select 1 from qj_cands where id = p_cand) then return null; end if;
+  insert into qj_tally(cand_id, n) values (p_cand, 0) on conflict (cand_id) do nothing;
+  select t.n into n from qj_tally t where t.cand_id = p_cand for update;
+  if p_delta = -1 and n <= 0 then return 0; end if;
+  update qj_tally t set n = t.n + p_delta where t.cand_id = p_cand returning t.n into n;
+  insert into qj_tally_log(cand_id, delta, sid, st) values (p_cand, p_delta, s.id, left(p_st, 20));
+  if p_delta = -1 then perform qj_log(s, p_st, '唱票減一', p_cand, jsonb_build_object('減後票數', n)); end if;
   return n;
 end $$;
 
 -- ── 心跳：GitHub Actions 每天呼叫一次，避免免費專案閒置暫停 ──
-create or replace function qj_heartbeat(p_src text default 'action') returns timestamptz
-language plpgsql security definer set search_path = public as $$
+-- 帶了正確金鑰的才算「已驗證」；管理頁只顯示已驗證的心跳時間
+create function qj_heartbeat(p_src text default 'action', p_key text default null) returns timestamptz
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare good boolean;
 begin
-  if exists (select 1 from qj_heartbeat where at > now() - interval '30 minutes') then return now(); end if;
-  insert into qj_heartbeat(src) values (left(coalesce(p_src,'action'), 40));
+  select hb_hash is not null and p_key is not null and hb_hash = encode(digest(p_key, 'sha256'), 'hex') into good from qj_settings where id = 1;
+  if exists (select 1 from qj_heartbeat where at > now() - interval '30 minutes' and ok = good) then return now(); end if;
+  insert into qj_heartbeat(src, ok) values (left(coalesce(p_src,'action'), 40), good);
   delete from qj_heartbeat where at < now() - interval '120 days';
   return now();
 end $$;
 
--- ── 執行權限：只開放 API 函式給網頁使用 ───────────────────
-revoke all on function qj_role(text) from public, anon, authenticated;
-revoke all on function qj_auth(text, boolean) from public, anon, authenticated;
-revoke all on function qj_locked() from public, anon, authenticated;
-revoke all on function qj_ip() from public, anon, authenticated;
+-- ── 執行權限：先全部收回，只開放 API 函式給網頁使用 ─────────
+do $$ declare r record; begin
+  for r in select p.oid::regprocedure as sig from pg_proc p
+            where p.pronamespace = 'public'::regnamespace and p.proname like 'qj\_%' loop
+    execute 'revoke all on function ' || r.sig || ' from public, anon, authenticated';
+  end loop;
+end $$;
 grant execute on function
-  qj_setup(text, text, text), qj_status(), qj_login(text), qj_state(text),
-  qj_conf_save(text, jsonb), qj_units_import(text, jsonb), qj_intent(text, text, text, jsonb),
+  qj_status(), qj_setup(text, text, text), qj_login(text, text), qj_logout(text), qj_state(text), qj_audit_all(text),
+  qj_conf_save(text, jsonb), qj_close(text, boolean), qj_units_import(text, jsonb, boolean), qj_intent(text, text, text, jsonb),
   qj_motions_save(text, jsonb), qj_motion_title(text, text, text), qj_serials_make(text, text, numeric[]),
   qj_cands_save(text, jsonb), qj_reset(text, text),
   qj_checkin(text, text, timestamptz, text, jsonb), qj_checkout(text, text, timestamptz, text), qj_uncheck(text, text, text, text),
   qj_vote(text, text, text, text, text, timestamptz), qj_vote_del(text, text, text, text),
-  qj_tally(text, text, int), qj_heartbeat(text)
+  qj_tally(text, text, int, text), qj_heartbeat(text, text)
 to anon, authenticated;
+
+-- 讓 API 重新讀取函式清單
+notify pgrst, 'reload schema';
