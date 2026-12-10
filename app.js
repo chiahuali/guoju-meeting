@@ -199,7 +199,7 @@ function watermark() {
 // ═══ 掃描器 ═════════════════════════════════════════
 let stream = null, scanCb = null, lastCode = '', lastAt = 0, scanN = 0, det = null;
 async function openScan(title, cb) {
-  beepInit(); scanCb = cb; scanN = 0; scanTick = 0; $('#scantitle').textContent = title; $('#scanmsg').textContent = '對準 QR Code'; $('#scancount').textContent = ''; $('#frame').className = 'frame';
+  beepInit(); scanCb = cb; scanN = 0; scanTick = 0; $('#scantitle').textContent = title; $('#scantitle').style.cssText = ''; $('#scanmsg').textContent = '對準 QR Code'; $('#scancount').textContent = ''; $('#frame').className = 'frame';
   $('#scanbox').classList.add('on');
   try {
     stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}, width: {ideal: 1920}, height: {ideal: 1080}}, audio: false});
@@ -299,6 +299,7 @@ function voteScan(text) {
   return {ok: true, msg: `${uid || (s ? '持分 ' + fmt(s, 4) : '無記名票')}：${CH[UI.ch]}`};
 }
 const CH = {Y: '同意', N: '反對', A: '棄權', X: '無效'};
+const CHC = {Y: 'var(--accent)', N: 'var(--warn)', A: '#8a8378', X: 'var(--ink)'};   // 各類別的顏色：類別按鈕、掃描按鈕、掃描畫面的標題都用同一組
 // 登出：登入憑證和從伺服器抓下來的資料會清掉；還沒上傳的紀錄、本機姓名對照、站別會留著
 function logout(msg) { const t = TOK; TOK = ''; ROLE = ''; S = null; LS.set('tok', ''); LS.set('role', ''); LS.set('snap', null); if (t) rpc('qj_logout', {p_tok: t}).catch(() => {}); if (msg) toast(msg, 'bad'); render(); }
 
@@ -488,7 +489,7 @@ function voteView() {
     ${m.kind === 'temp' ? `<div class="scanbtn"><input type="text" id="tt" placeholder="輸入臨時動議案由" value="${esc(m.title || '')}"><button class="go ghost" id="ttgo">儲存</button></div>` : ''}
     <div class="note">先把選票分成同意、反對、棄權、無效四疊；選好下面的類別，再掃那一疊。</div>
     <div class="choice">${['Y', 'N', 'A', 'X'].map(k => `<b class="${k} ${UI.ch === k ? 'on' : ''}" data-c="${k}">${CH[k]}</b>`).join('')}</div>
-    <button class="go big acc" id="sc"><svg class="i"><use href="#scan"/></svg>掃描「${CH[UI.ch]}」選票</button>
+    <button class="go big" id="sc" style="background:${CHC[UI.ch] || 'var(--accent)'}"><svg class="i"><use href="#scan"/></svg>掃描「${CH[UI.ch]}」選票</button>
     ${conf().mode === 'named' ? `<div class="scanbtn"><input type="search" id="vq" placeholder="QR 掃不到時：輸入戶別，按 Enter" autocomplete="off"></div>` : ''}
     ${!needShare() && can('vote') ? `<details id="mnd" ${UI.mn ? 'open' : ''}><summary style="cursor:pointer;font-weight:600">手動輸入票數（人工點票時用）${man ? ` <span class="tag g">已手動輸入 ${manN} 張</span>` : ''}</summary>
       <p class="note" style="margin:8px 0">輸入人工點出來的張數。這些張數會<b>加在掃描的張數上</b>，同一疊票不要又掃描又輸入。全部填 0 就是取消手動輸入。每次儲存都會留下操作紀錄。</p>
@@ -520,7 +521,7 @@ function voteView() {
   const addt = $('#addt'); if (addt) addt.onclick = () => { if (!nextT) { toast('預留的臨時動議選票已經用完。要再加，請到「管理 → 1」增加預留案數並加印選票', 'bad'); return; }
     UI.mo = nextT.id; saveUI(); render(); setTimeout(() => { const i = $('#tt'); if (i) i.focus(); }, 60); toast(`臨時動議 ${nextT.seq}：請輸入案由後按儲存`); };
   mm.querySelectorAll('[data-c]').forEach(x => x.onclick = () => { UI.ch = x.dataset.c; saveUI(); render(); });
-  $('#sc').onclick = () => openScan(`${m.kind === 'temp' ? '臨時動議' : '議案'} ${m.seq}：掃「${CH[UI.ch]}」`, voteScan);
+  $('#sc').onclick = () => { openScan(`${m.kind === 'temp' ? '臨時動議' : '議案'} ${m.seq}：掃「${CH[UI.ch]}」`, voteScan); $('#scantitle').style.cssText = `background:${CHC[UI.ch]};padding:6px 14px;border-radius:999px`; };
   mm.querySelectorAll('[data-del]').forEach(x => x.onclick = () => confirm2(x, () => { enqueue('qj_vote_del', {p_motion: m.id, p_key: x.dataset.del, p_st: ST || '總站'}); }, '確認刪除'));
   const tt = $('#ttgo'); if (tt) tt.onclick = async () => { try { const r = await rpc('qj_motion_title', {p_id: m.id, p_title: $('#tt').value.trim()}); if (r === 'locked') toast('已經開始計票，案由只能由管理員修改', 'bad'); else if (r === 'closed') toast('會議已封存', 'bad'); else toast('已儲存', 'ok'); sync(); } catch (e) { toast(e.message, 'bad'); } };
   const vq = $('#vq'); if (vq) vq.onkeydown = e => { if (e.key !== 'Enter') return; const q = vq.value.trim().toUpperCase(); const u = v.units.find(x => x.id.toUpperCase() === q) || v.units.filter(x => x.u.toUpperCase() === q).length === 1 && v.units.find(x => x.u.toUpperCase() === q);
