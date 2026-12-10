@@ -175,7 +175,7 @@ function watermark() {
   const d = new Date(), p = n => String(n).padStart(2, '0');
   const t = `${ST ? (ST === '總站' ? '總站' : ST + ' 棟站') + '・' : ''}${DEV}・${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   if (t === wmT) return; wmT = t;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="280"><text x="220" y="140" text-anchor="middle" transform="rotate(-24 220 140)" font-family="-apple-system,'PingFang TC','Noto Sans TC',sans-serif" font-size="9" font-weight="600" fill="#808080" fill-opacity=".1">${esc(t)}</text></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="280"><text x="220" y="140" text-anchor="middle" transform="rotate(-24 220 140)" font-family="-apple-system,'PingFang TC','Noto Sans TC',sans-serif" font-size="9" font-weight="600" fill="#808080" fill-opacity=".07">${esc(t)}</text></svg>`;
   $('#wm').style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
