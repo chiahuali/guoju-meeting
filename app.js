@@ -691,8 +691,7 @@ function adminView() {
 
   <section class="c s2" style="--i:5"><div class="cap"><span>6. 列印</span></div>
     <label class="f">棟別<select id="pb"><option value="">全部</option>${v.bldgs.map(b => `<option>${esc(b)}</option>`).join('')}</select></label>
-    <button class="go" id="pv">在畫面上看各戶的 QR</button>
-    <button class="go ghost" id="p1">列印資料袋標籤（每戶一張，A4 24 格）</button>
+    <button class="go" id="p1">資料袋標籤與 QR（每戶一張，顯示在畫面上）</button>
     <button class="go ghost" id="p2">議案選票（${c.mode === 'named' ? '記名' : '無記名'}，每頁 4 張）</button>
     <button class="go ghost" id="p3">臨時動議選票</button>
     <p class="note">用電腦的 Chrome 開啟列印，選 A4、邊界「無」或「最小」。</p>
@@ -744,8 +743,7 @@ function adminView() {
   $('#mgo').onclick = async () => { try { await saveMotions(mrows(), c.tempN); toast('議案已儲存', 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
   $('#cdgo').onclick = async () => { const rows = val('#cd').split(/\r?\n/).map(l => l.split(/,|，|\t/).map(x => x.trim())).filter(x => x[0] && x[1]).map((x, i) => ({id: 'c' + hash(x[0].toUpperCase() + '|' + x.slice(1).join(' ')), b: x[0].toUpperCase(), l: x.slice(1).join(' '), q: i}));
     try { await rpc('qj_cands_save', {p_rows: rows}); toast(`已儲存 ${rows.length} 位候選人`, 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
-  $('#pv').onclick = () => previewLabels(val('#pb'));
-  $('#p1').onclick = () => printLabels(val('#pb'));
+  $('#p1').onclick = () => showLabels(val('#pb'));
   const pb2 = k => e => (c.mode === 'anon' && S?.serials ? confirm2(e.target, () => printBallots(val('#pb'), k), '會作廢先前印的選票，再按一次') : printBallots(val('#pb'), k));
   $('#p2').onclick = pb2('motion');
   $('#p3').onclick = pb2('temp');
@@ -786,15 +784,18 @@ function preProxy(id) {
 // ── 列印 ──
 function doPrint(html) { $('#print').innerHTML = html; document.body.classList.add('printing'); setTimeout(() => { window.print(); }, 300); }
 addEventListener('afterprint', () => { document.body.classList.remove('printing'); $('#print').innerHTML = ''; });
-// 在畫面上看資料袋標籤的 QR（跟印出來的是同一個）
-function previewLabels(b) {
+// 資料袋標籤：先顯示在畫面上（跟印出來的是同一個 QR）；要印的時候再按右上角的「列印」
+function showLabels(b) {
   const v = view(), us = v.units.filter(u => !b || u.b === b);
   if (!us.length) { toast('還沒有名冊，請先匯入', 'bad'); return; }
-  sheet(`<h3>資料袋 QR${b ? '：' + esc(b) + ' 棟' : ''}（${us.length} 戶）</h3><div class="note">這是貼在資料袋上的 QR，報到和簽退時掃它。要印出來請按「列印資料袋標籤」。</div>
-    <input type="search" id="pq" placeholder="輸入戶別篩選" autocomplete="off"><div class="qgrid" id="pl"></div><button class="go ghost" id="ax">關閉</button>`, s => {
-    const draw = () => { const q = s.querySelector('#pq').value.trim().toUpperCase(), list = us.filter(u => !q || u.id.includes(q));
-      s.querySelector('#pl').innerHTML = list.slice(0, 60).map(u => `<div class="qcard">${qrSvg('QJ-U-' + u.t)}<b>${esc(u.id)}</b><small>持分 ${fmt(u.s / v.TS * 100, 4)}%</small></div>`).join('') + (list.length > 60 ? `<p class="note" style="grid-column:1/-1">先顯示前 60 戶（共 ${list.length} 戶）。輸入戶別可以找特定的戶，或在「棟別」選單先選一棟。</p>` : '') || '<p class="empty">沒有符合的戶</p>'; };
-    s.querySelector('#pq').oninput = draw; draw(); s.querySelector('#ax').onclick = closeSheet; });
+  let el = $('#viewer'); if (!el) { el = document.createElement('div'); el.id = 'viewer'; document.body.appendChild(el); }
+  el.innerHTML = `<div class="vbar"><b>資料袋標籤${b ? '：' + esc(b) + ' 棟' : ''}（${us.length} 戶）</b><input type="search" id="vq" placeholder="輸入戶別篩選" autocomplete="off"><button class="go ghost" id="vp">列印（A4 24 格）</button><button class="go" id="vx">關閉</button></div>
+    <p class="note" style="margin-bottom:12px">這是貼在資料袋上的 QR，報到和簽退時掃它。同一戶的 QR 不會變，可以隨時再打開來看。</p><div class="vgrid" id="vl"></div>`;
+  const draw = () => { const q = $('#vq').value.trim().toUpperCase(), list = us.filter(u => !q || u.id.includes(q));
+    $('#vl').innerHTML = list.map(u => `<div class="vcard">${qrSvg('QJ-U-' + u.t)}<div><b>${esc(u.id)}</b><small>持分 ${fmt(u.s / v.TS * 100, 4)}%</small></div></div>`).join('') || '<p class="empty">沒有符合的戶</p>'; };
+  $('#vq').oninput = draw; draw(); el.classList.add('on'); el.scrollTop = 0;
+  $('#vx').onclick = () => { el.classList.remove('on'); el.innerHTML = ''; };
+  $('#vp').onclick = () => printLabels(b);
 }
 function printLabels(b) {
   const v = view(), c = conf(), us = v.units.filter(u => !b || u.b === b);
