@@ -659,7 +659,7 @@ function adminView() {
     <label class="f">會議名稱<input type="text" id="c_t" value="${esc(c.title)}"></label>
     <label class="f">本次會議適用門檻<select id="c_r">${[['g', '本社區規約第7條：重大事項 2/3 出席、出席人數 3/4 同意；一般事項過半出席、出席人數過半同意'], ['g8', '本社區規約第8條 重新召集：3 人並 1/5 出席、出席人數過半同意'], ['31', '條例第31條：2/3 出席、人數及持分 3/4 同意'], ['32', '條例第32條 重新召集：3 人並 1/5 出席、人數及持分過半同意'], ['c', '自訂百分比']].map(([k, l]) => `<option value="${k}" ${c.rule === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <div class="row2" id="c_cu" ${c.rule === 'c' ? '' : 'hidden'}><label class="f">出席人數 %<input type="number" id="c_cp" value="${+c.cp || 0}"></label><label class="f">出席持分 %<input type="number" id="c_cs" value="${+c.cs || 0}"></label><label class="f">同意人數 %<input type="number" id="c_vp" value="${+c.vp || 0}"></label><label class="f">同意持分 %<input type="number" id="c_vs" value="${+c.vs || 0}"></label></div>
-    <label class="f">議案選票<select id="c_m"><option value="named" ${c.mode === 'named' ? 'selected' : ''}>記名：選票印戶別＋QR</option><option value="anon" ${c.mode === 'anon' ? 'selected' : ''}>無記名：選票只印流水號 QR（門檻要算持分時會加印持分）</option></select></label>
+    <label class="f">議案選票<select id="c_m"><option value="named" ${c.mode === 'named' ? 'selected' : ''}>記名：選票印戶別＋QR</option><option value="anon" ${c.mode === 'anon' ? 'selected' : ''}>${needShare() ? '無記名：選票印持分＋流水號 QR' : '無記名：選票只印流水號 QR'}</option></select></label>
     <div class="row2"><label class="f">出席費：本人<input type="number" id="c_f1" value="${+c.feeSelf || 0}"></label><label class="f">出席費：委託<input type="number" id="c_f2" value="${+c.feeProxy || 0}"></label></div>
     <label class="f">臨時動議預留案數<input type="number" id="c_tn" min="0" max="9" value="${+c.tempN || 0}"></label>
     <div class="cap"><span>選舉席次</span></div><div class="row2">${v.bldgs.map(b => `<label class="f">${esc(b)} 棟<input type="number" min="0" data-seat="${esc(b)}" value="${esc(c.seats?.[b] ?? '')}"></label>`).join('') }<label class="f">不分區<input type="number" min="0" data-seat="不分區" value="${esc(c.seats?.['不分區'] ?? '')}"></label></div>
@@ -675,9 +675,9 @@ function adminView() {
     ${multi.length ? `<p class="note">一人持有多戶：${multi.length} 位（${multi.slice(0, 5).map(a => esc(a.join('、'))).join('；')}${multi.length > 5 ? '…' : ''}）</p>` : ''}</section>
 
   <section class="c s2" style="--i:2"><div class="cap"><span>3. 意願調查與委託書預登記</span></div>
-    <input type="search" id="iq" placeholder="輸入戶別篩選（例如 A、05、B2）" autocomplete="off">
+    <input type="search" id="iq" placeholder="輸入戶別篩選（例如 05、B2、15C7）" autocomplete="off" value="${esc(UI.iq || '')}">
     <div class="note" id="icnt"></div>
-    <div class="ulist" id="il"></div></section>
+    <div class="igrid" id="il"></div></section>
 
   <section class="c s2" style="--i:3"><div class="cap"><span>4. 議案</span><span>臨時動議另預留 ${+c.tempN || 0} 案</span></div>
     <div id="ml">${ms.filter(m => m.kind === 'motion').map((m, i) => mrow(i + 1, m.title, m.cat)).join('')}</div>
@@ -691,7 +691,8 @@ function adminView() {
 
   <section class="c s2" style="--i:5"><div class="cap"><span>6. 列印</span></div>
     <label class="f">棟別<select id="pb"><option value="">全部</option>${v.bldgs.map(b => `<option>${esc(b)}</option>`).join('')}</select></label>
-    <button class="go ghost" id="p1">資料袋標籤（每戶一張，A4 24 格）</button>
+    <button class="go" id="pv">在畫面上看各戶的 QR</button>
+    <button class="go ghost" id="p1">列印資料袋標籤（每戶一張，A4 24 格）</button>
     <button class="go ghost" id="p2">議案選票（${c.mode === 'named' ? '記名' : '無記名'}，每頁 4 張）</button>
     <button class="go ghost" id="p3">臨時動議選票</button>
     <p class="note">用電腦的 Chrome 開啟列印，選 A4、邊界「無」或「最小」。</p>
@@ -726,16 +727,20 @@ function adminView() {
   $('#rogo').onclick = e => { const r = parseRoster(ro.value); if (!r.rows.length) { toast('沒有可匯入的資料', 'bad'); return; } if (r.errs.length) { toast('請先修正格式錯誤的行', 'bad'); return; }
     const gone = v.units.filter(u => !r.rows.find(x => x.id === u.id)).length;
     confirm2(e.target, async () => { try { await rpc('qj_units_import', {p_rows: r.rows.map(({name, k, ...x}) => x), p_regen: $('#rg').checked}); r.rows.forEach(x => { if (x.name) NAMES[x.id] = x.name; }); LS.set('names', NAMES); toast(`已匯入 ${r.rows.length} 戶`, 'ok'); ro.value = ''; sync(); } catch (er) { toast(er.message, 'bad'); } }, gone ? `會刪除 ${gone} 戶，再按一次確認` : '再按一次確認匯入'); };
-  const drawI = () => { const q = val('#iq').trim().toUpperCase(); const list = v.units.filter(u => !q || u.id.includes(q));
-    $('#il').innerHTML = list.map(u => `<div class="urow" style="cursor:default;flex-wrap:wrap"><span class="u" style="font-size:15px">${esc(u.id)}</span><span class="w"><small>${esc(NAMES[u.id] || '')}${u.pp?.rel ? '・委託：' + esc(u.pp.rel) + (u.pp.label ? '（' + esc(u.pp.label) + '）' : '') : ''}</small></span>
-      <select data-i="${esc(u.id)}" style="width:auto;min-height:38px;padding:4px 10px"><option value="">未回覆</option><option value="self" ${u.i === 'self' ? 'selected' : ''}>親自出席</option><option value="proxy" ${u.i === 'proxy' ? 'selected' : ''}>委託出席</option><option value="no" ${u.i === 'no' ? 'selected' : ''}>不克出席</option></select></div>`).join('') || '<p class="empty">沒有符合的戶</p>';
-    $('#icnt').textContent = q ? `符合 ${list.length} 戶／共 ${v.units.length} 戶` : `共 ${v.units.length} 戶`;
-    $('#il').querySelectorAll('[data-i]').forEach(sel => sel.onchange = () => { const id = sel.dataset.i; if (sel.value === 'proxy') preProxy(id); else rpc('qj_intent', {p_unit: id, p_intent: sel.value, p_pre: null}).then(() => sync(true)).catch(e => toast(e.message, 'bad')); }); };
-  $('#iq').oninput = drawI; drawI();
+  // 意願調查：依棟別分欄，每棟每列三戶；底色代表狀態，點一戶可以改
+  const drawI = () => { const vv = view(), q = (UI.iq || '').trim().toUpperCase(), list = vv.units.filter(u => !q || u.id.includes(q));
+    $('#il').innerHTML = vv.bldgs.map(b => { const us = list.filter(u => u.b === b), all = vv.units.filter(u => u.b === b), n = k => all.filter(u => (u.i || '') === k).length; if (!us.length) return '';
+      return `<div class="icol"><div class="ihd"><b>${esc(b)} 棟</b><small>${all.length} 戶：親自 ${n('self')}・委託 ${n('proxy')}・不克 ${n('no')}・未回覆 ${n('')}</small></div>
+        <div class="icells">${us.map(u => `<button class="icell ${INTENT[u.i || '']?.[1] || ''}" data-i="${esc(u.id)}" title="${esc(u.id)}${NAMES[u.id] ? ' ' + esc(NAMES[u.id]) : ''}"><b>${esc(u.u)}</b><small>${INTENT[u.i || '']?.[0] || '未回覆'}${u.pp?.rel ? '・已登記' : ''}</small></button>`).join('')}</div></div>`; }).join('') || '<p class="empty">沒有符合的戶</p>';
+    $('#icnt').textContent = q ? `符合 ${list.length} 戶／共 ${vv.units.length} 戶` : `共 ${vv.units.length} 戶。點任一戶可以登記意願。`;
+    $('#il').querySelectorAll('[data-i]').forEach(x => x.onclick = () => intentSheet(x.dataset.i)); };
+  redrawIntent = drawI;
+  $('#iq').oninput = () => { UI.iq = $('#iq').value; drawI(); }; drawI();
   $('#madd').onclick = () => { $('#ml').insertAdjacentHTML('beforeend', mrow($('#ml').children.length + 1, '', 'n')); };
   $('#mgo').onclick = async () => { try { await saveMotions(mrows(), c.tempN); toast('議案已儲存', 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
   $('#cdgo').onclick = async () => { const rows = val('#cd').split(/\r?\n/).map(l => l.split(/,|，|\t/).map(x => x.trim())).filter(x => x[0] && x[1]).map((x, i) => ({id: 'c' + hash(x[0].toUpperCase() + '|' + x.slice(1).join(' ')), b: x[0].toUpperCase(), l: x.slice(1).join(' '), q: i}));
     try { await rpc('qj_cands_save', {p_rows: rows}); toast(`已儲存 ${rows.length} 位候選人`, 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
+  $('#pv').onclick = () => previewLabels(val('#pb'));
   $('#p1').onclick = () => printLabels(val('#pb'));
   const pb2 = k => e => (c.mode === 'anon' && S?.serials ? confirm2(e.target, () => printBallots(val('#pb'), k), '會作廢先前印的選票，再按一次') : printBallots(val('#pb'), k));
   $('#p2').onclick = pb2('motion');
@@ -750,6 +755,17 @@ async function saveMotions(list, tempN) {
   const old = new Map((S?.motions || []).map(m => [m.id, m]));
   for (let i = 1; i <= tempN; i++) rows.push({id: 'T' + i, seq: i, title: old.get('T' + i)?.title || '', kind: 'temp'});
   await rpc('qj_motions_save', {p_rows: rows});
+}
+const INTENT = {'': ['未回覆', ''], self: ['親自', 'self'], proxy: ['委託', 'proxy'], no: ['不克', 'no']};
+let redrawIntent = null;
+function intentSheet(id) {
+  const v = view(), u = v.byId.get(id); if (!u) return;
+  const set = async val => { try { await rpc('qj_intent', {p_unit: id, p_intent: val, p_pre: null}); await sync(true); $('#sheetbg').classList.remove('on'); if (tab === 'admin' && redrawIntent && $('#il')) redrawIntent(); else render(); } catch (e) { toast(e.message, 'bad'); } };
+  const bt = (k, l) => `<button class="go big ${(u.i || '') === k ? 'acc' : 'ghost'}" data-v="${k}">${l}</button>`;
+  sheet(`<h3>${esc(id)}</h3><div class="note">${esc(NAMES[id] || '')} 持分 ${pct(u.s / (v.TS || 1))}${u.pp?.rel ? `・已登記委託：${esc(u.pp.rel)}${u.pp.label ? '（' + esc(u.pp.label) + '）' : ''}` : ''}</div>
+    ${bt('self', '親自出席')}${bt('proxy', '委託出席…')}${bt('no', '不克出席')}${bt('', '未回覆')}<button class="go ghost" id="ax">關閉</button>`, s => {
+    s.querySelectorAll('[data-v]').forEach(x => x.onclick = () => x.dataset.v === 'proxy' ? preProxy(id) : set(x.dataset.v));
+    s.querySelector('#ax').onclick = closeSheet; });
 }
 function preProxy(id) {
   const v = view(), u = v.byId.get(id), pp = u?.pp || {};
@@ -766,6 +782,16 @@ function preProxy(id) {
 // ── 列印 ──
 function doPrint(html) { $('#print').innerHTML = html; document.body.classList.add('printing'); setTimeout(() => { window.print(); }, 300); }
 addEventListener('afterprint', () => { document.body.classList.remove('printing'); $('#print').innerHTML = ''; });
+// 在畫面上看資料袋標籤的 QR（跟印出來的是同一個）
+function previewLabels(b) {
+  const v = view(), us = v.units.filter(u => !b || u.b === b);
+  if (!us.length) { toast('還沒有名冊，請先匯入', 'bad'); return; }
+  sheet(`<h3>資料袋 QR${b ? '：' + esc(b) + ' 棟' : ''}（${us.length} 戶）</h3><div class="note">這是貼在資料袋上的 QR，報到和簽退時掃它。要印出來請按「列印資料袋標籤」。</div>
+    <input type="search" id="pq" placeholder="輸入戶別篩選" autocomplete="off"><div class="qgrid" id="pl"></div><button class="go ghost" id="ax">關閉</button>`, s => {
+    const draw = () => { const q = s.querySelector('#pq').value.trim().toUpperCase(), list = us.filter(u => !q || u.id.includes(q));
+      s.querySelector('#pl').innerHTML = list.slice(0, 60).map(u => `<div class="qcard">${qrSvg('QJ-U-' + u.t)}<b>${esc(u.id)}</b><small>持分 ${fmt(u.s / v.TS * 100, 4)}%</small></div>`).join('') + (list.length > 60 ? `<p class="note" style="grid-column:1/-1">先顯示前 60 戶（共 ${list.length} 戶）。輸入戶別可以找特定的戶，或在「棟別」選單先選一棟。</p>` : '') || '<p class="empty">沒有符合的戶</p>'; };
+    s.querySelector('#pq').oninput = draw; draw(); s.querySelector('#ax').onclick = closeSheet; });
+}
 function printLabels(b) {
   const v = view(), c = conf(), us = v.units.filter(u => !b || u.b === b);
   if (!us.length) { toast('沒有可列印的戶', 'bad'); return; }
