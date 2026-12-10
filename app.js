@@ -477,25 +477,30 @@ function voteView() {
   const v = view(), ms = motionsList();
   if (!ms.find(m => m.id === UI.mo)) UI.mo = ms[0]?.id || '';
   const m = ms.find(x => x.id === UI.mo), t = m ? tallyMotion(v, m.id) : null;
+  const man = m ? S?.agg?.[m.id]?.man : null, manN = man ? ['Y', 'N', 'A', 'X'].reduce((a, k) => a + (+man[k] || 0), 0) : 0;   // 手動輸入的張數
   // 臨時動議：選票是事先印好的（有預留的案數），但畫面上用到才顯示；按「＋ 臨時動議」啟用下一案
   const shown = ms.filter(x => used(v, x) || x.id === UI.mo), nextT = ms.find(x => x.kind === 'temp' && !used(v, x) && x.id !== UI.mo);
   const tempAll = ms.filter(x => x.kind === 'temp').length, tempLeft = ms.filter(x => x.kind === 'temp' && !used(v, x) && x.id !== UI.mo).length;
   const recent = m ? [...v.votes.values()].filter(x => x.m === m.id && (x.mine || x.pend)).sort((a, b) => a.at < b.at ? 1 : -1).slice(0, 12) : [];
   $('#main').innerHTML = !ms.length ? `<section class="c s4"><p class="empty">還沒有設定議案。請用管理密碼到「管理」分頁新增議案。</p></section>` : `
   <section class="c s4" style="--i:0"><div class="chips">${shown.map(x => `<b class="chip ${x.id === UI.mo ? 'on' : ''}" data-m="${esc(x.id)}">${x.kind === 'temp' ? '臨時動議 ' + x.seq : '議案 ' + x.seq}</b>`).join('')}${tempAll ? `<b class="chip" id="addt" style="border-style:dashed">＋ 臨時動議<small>還可以加 ${tempLeft} 案</small></b>` : ''}</div>
-    <div class="verdict" style="font-size:20px">${esc(m.title || (m.kind === 'temp' ? '（案由未填）' : ''))}${conf().rule === 'g' ? ` <span class="tag ${t.cat === 's' ? 'd' : 'r'}" style="vertical-align:middle">${t.cat === 's' ? '重大事項：3/4 同意' : '一般事項：過半同意'}</span>` : ''}</div>
+    <div class="verdict" style="font-size:20px">${esc(m.title || (m.kind === 'temp' ? '（案由未填）' : ''))}${conf().rule === 'g' ? ` <span class="tag ${t.cat === 's' ? 'd' : 'ok'}" style="vertical-align:middle;font-size:15px;padding:5px 14px;margin-left:6px">${t.cat === 's' ? '重大事項：3/4 同意' : '一般事項：過半同意'}</span>` : ''}</div>
     ${m.kind === 'temp' ? `<div class="scanbtn"><input type="text" id="tt" placeholder="輸入臨時動議案由" value="${esc(m.title || '')}"><button class="go ghost" id="ttgo">儲存</button></div>` : ''}
     <div class="note">先把選票分成同意、反對、棄權、無效四疊；選好下面的類別，再掃那一疊。</div>
     <div class="choice">${['Y', 'N', 'A', 'X'].map(k => `<b class="${k} ${UI.ch === k ? 'on' : ''}" data-c="${k}">${CH[k]}</b>`).join('')}</div>
     <button class="go big acc" id="sc"><svg class="i"><use href="#scan"/></svg>掃描「${CH[UI.ch]}」選票</button>
     ${conf().mode === 'named' ? `<div class="scanbtn"><input type="search" id="vq" placeholder="QR 掃不到時：輸入戶別，按 Enter" autocomplete="off"></div>` : ''}
+    ${!needShare() && can('vote') ? `<details id="mnd" ${UI.mn ? 'open' : ''}><summary style="cursor:pointer;font-weight:600">手動輸入票數（人工點票時用）${man ? ` <span class="tag g">已手動輸入 ${manN} 張</span>` : ''}</summary>
+      <p class="note" style="margin:8px 0">輸入人工點出來的張數。這些張數會<b>加在掃描的張數上</b>，同一疊票不要又掃描又輸入。全部填 0 就是取消手動輸入。每次儲存都會留下操作紀錄。</p>
+      <div class="choice">${['Y', 'N', 'A', 'X'].map(k => `<label class="f">${CH[k]}<input type="number" min="0" max="9999" inputmode="numeric" data-mn="${k}" value="${+man?.[k] || 0}"></label>`).join('')}</div>
+      <button class="go" id="mngo" style="margin-top:10px">儲存手動票數</button></details>` : ''}
   </section>
   <section class="c ${t.pass ? 'acc' : 'dark'} s2" style="--i:1"><div class="cap"><span>${esc(t.R.lab)}</span><span>目前結果</span></div>
     <div class="verdict">${!t.qok ? esc(t.why) : t.pass ? '通過' : '未通過'}</div>
     <div class="gk" style="grid-template-columns:repeat(2,minmax(0,1fr))"><div class="k"><span>同意戶數</span><b>${t.by.Y.n} / ${t.att}</b><small>需 ${t.needN} 戶 ${t.okN ? '✓' : ''}</small></div>
       ${t.headOnly ? `<div class="k"><span>出席</span><b>${t.qok ? '已達門檻' : '未達門檻'}</b><small>${esc(t.qlab)}</small></div>` : `<div class="k"><span>同意持分（占出席）</span><b>${pct(t.attS ? t.by.Y.s / t.attS : 0)}</b><small>門檻 ${t.R.gt ? '超過' : ''}${pct(t.R.s)} ${t.okS ? '✓' : ''}</small></div>`}</div>
     <div class="note">出席以「已報到且未超過委託上限」計，共 ${t.att} 戶。${t.headOnly ? '依規約，同意只計出席人數，不計持分。' : ''}${t.qok ? '' : `<b>${esc(t.why)}，目前不能作成決議。</b>`}</div></section>
-  <section class="c s2" style="--i:2"><div class="cap"><span>開票明細</span><span>已掃 ${t.tot} 張</span></div>
+  <section class="c s2" style="--i:2"><div class="cap"><span>開票明細</span><span>${man ? `共 ${t.tot} 張（其中手動輸入 ${manN} 張）` : `已掃 ${t.tot} 張`}</span></div>
     <div class="tw"><table><tr><th>類別</th><th class="r">張數</th><th class="r">${t.headOnly ? '' : '持分'}</th></tr>
       ${['Y', 'N', 'A', 'X'].map(k => `<tr><td>${CH[k]}</td><td class="r">${t.by[k].n}</td><td class="r">${t.headOnly ? '' : pct(t.by[k].s / (v.TS || 1))}</td></tr>`).join('')}
       <tr><td>出席未投（推算）</td><td class="r">${t.none}</td><td class="r"></td></tr></table></div>
@@ -507,6 +512,11 @@ function voteView() {
   if (!ms.length) return;
   const mm = $('#main');
   mm.querySelectorAll('[data-m]').forEach(x => x.onclick = () => { UI.mo = x.dataset.m; saveUI(); render(); });
+  const mnd = $('#mnd'); if (mnd) { mnd.ontoggle = () => { UI.mn = mnd.open ? 1 : 0; saveUI(); };
+    $('#mngo').onclick = async () => { const g = k => Math.max(0, Math.min(9999, Math.floor(+mm.querySelector(`[data-mn="${k}"]`).value || 0)));
+      try { const r = await rpc('qj_manual_set', {p_motion: m.id, p_y: g('Y'), p_n: g('N'), p_a: g('A'), p_x: g('X'), p_st: ST || '總站'});
+        if (r === 'ok') toast('手動票數已儲存', 'ok'); else toast({noperm: '這組密碼沒有計票的權限', closed: '會議已封存', needshare: '目前的門檻要計算持分，不能用手動輸入'}[r] || '輸入的數字不正確', 'bad');
+        if (document.activeElement) document.activeElement.blur(); await sync(); } catch (e) { toast(e.message, 'bad'); } }; }
   const addt = $('#addt'); if (addt) addt.onclick = () => { if (!nextT) { toast('預留的臨時動議選票已經用完。要再加，請到「管理 → 1」增加預留案數並加印選票', 'bad'); return; }
     UI.mo = nextT.id; saveUI(); render(); setTimeout(() => { const i = $('#tt'); if (i) i.focus(); }, 60); toast(`臨時動議 ${nextT.seq}：請輸入案由後按儲存`); };
   mm.querySelectorAll('[data-c]').forEach(x => x.onclick = () => { UI.ch = x.dataset.c; saveUI(); render(); });

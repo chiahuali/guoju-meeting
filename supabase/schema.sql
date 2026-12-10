@@ -76,6 +76,16 @@ create table if not exists qj_votes(
 );
 alter table qj_votes add column if not exists sid bigint;       -- 哪一個登入（裝置）掃的
 
+create table if not exists qj_manual(  -- 手動輸入的票數（不掃描、人工點票時用）；會加在掃描的張數上
+  motion_id text primary key,
+  y int not null default 0,
+  n int not null default 0,
+  a int not null default 0,
+  x int not null default 0,
+  sid bigint,
+  at timestamptz default now()
+);
+
 create table if not exists qj_cands(
   id text primary key,
   bldg text not null,
@@ -156,7 +166,7 @@ alter table qj_audit add column if not exists dev text;
 alter table qj_audit add column if not exists ip text;
 
 do $$ declare t text; begin
-  foreach t in array array['qj_fail','qj_audit','qj_settings','qj_units','qj_checkins','qj_motions','qj_serials','qj_votes','qj_cands','qj_tally','qj_tally_log','qj_heartbeat','qj_sessions','qj_accounts'] loop
+  foreach t in array array['qj_fail','qj_audit','qj_settings','qj_units','qj_checkins','qj_motions','qj_serials','qj_votes','qj_cands','qj_tally','qj_tally_log','qj_heartbeat','qj_sessions','qj_accounts','qj_manual'] loop
     execute format('alter table %I enable row level security', t);
     execute format('revoke all on table %I from anon, authenticated', t);
   end loop;
@@ -380,16 +390,24 @@ begin
     'motions', coalesce((select jsonb_agg(to_jsonb(m) order by m.kind, m.seq) from qj_motions m), '[]'),
     'votes', coalesce((select jsonb_agg(jsonb_build_object('m',motion_id,'k',bkey,'c',choice,'s',share,'u',unit_id,'st',st,'at',at,'mine',sid = s.id))
                          from qj_votes where s.role = 'admin' or (sid = s.id and qj_can(s, 'vote'))), '[]'),
-    'agg', case when not (qj_can(s, 'vote') or qj_can(s, 'report')) then '{}'::jsonb else coalesce((select jsonb_object_agg(x.motion_id, x.a) from (
-        select v.motion_id, jsonb_build_object(
-          'Y', jsonb_build_object('n', count(*) filter (where v.ok and v.choice = 'Y'), 's', coalesce(sum(v.share) filter (where v.ok and v.choice = 'Y'), 0)),
-          'N', jsonb_build_object('n', count(*) filter (where v.ok and v.choice = 'N'), 's', coalesce(sum(v.share) filter (where v.ok and v.choice = 'N'), 0)),
-          'A', jsonb_build_object('n', count(*) filter (where v.ok and v.choice = 'A'), 's', coalesce(sum(v.share) filter (where v.ok and v.choice = 'A'), 0)),
-          'X', jsonb_build_object('n', count(*) filter (where v.ok and v.choice = 'X'), 's', coalesce(sum(v.share) filter (where v.ok and v.choice = 'X'), 0)),
-          'tot', count(*) filter (where v.ok), 'excl', count(*) filter (where not v.ok)) as a
-        from (select q.*, (q.unit_id is null or exists (select 1 from qj_checkins k where k.unit_id = q.unit_id and k.in_at is not null and not k.excess)) as ok
-                from qj_votes q) v
-        group by v.motion_id) x), '{}') end,
+    'agg', case when not (qj_can(s, 'vote') or qj_can(s, 'report')) then '{}'::jsonb else coalesce((select jsonb_object_agg(m.id, jsonb_build_object(
+          'Y', jsonb_build_object('n', coalesce(v.yn, 0) + coalesce(h.y, 0), 's', coalesce(v.ys, 0)),
+          'N', jsonb_build_object('n', coalesce(v.nn, 0) + coalesce(h.n, 0), 's', coalesce(v.ns, 0)),
+          'A', jsonb_build_object('n', coalesce(v.an, 0) + coalesce(h.a, 0), 's', coalesce(v.as_, 0)),
+          'X', jsonb_build_object('n', coalesce(v.xn, 0) + coalesce(h.x, 0), 's', coalesce(v.xs, 0)),
+          'tot', coalesce(v.tot, 0) + coalesce(h.y + h.n + h.a + h.x, 0), 'excl', coalesce(v.excl, 0),
+          'man', case when h.motion_id is null then null else jsonb_build_object('Y', h.y, 'N', h.n, 'A', h.a, 'X', h.x) end))
+        from qj_motions m
+        left join (select z.motion_id,
+            count(*) filter (where z.ok and z.choice = 'Y') yn, coalesce(sum(z.share) filter (where z.ok and z.choice = 'Y'), 0) ys,
+            count(*) filter (where z.ok and z.choice = 'N') nn, coalesce(sum(z.share) filter (where z.ok and z.choice = 'N'), 0) ns,
+            count(*) filter (where z.ok and z.choice = 'A') an, coalesce(sum(z.share) filter (where z.ok and z.choice = 'A'), 0) as_,
+            count(*) filter (where z.ok and z.choice = 'X') xn, coalesce(sum(z.share) filter (where z.ok and z.choice = 'X'), 0) xs,
+            count(*) filter (where z.ok) tot, count(*) filter (where not z.ok) excl
+          from (select q.*, (q.unit_id is null or exists (select 1 from qj_checkins k where k.unit_id = q.unit_id and k.in_at is not null and not k.excess)) as ok
+                  from qj_votes q) z group by z.motion_id) v on v.motion_id = m.id
+        left join qj_manual h on h.motion_id = m.id
+        where v.motion_id is not null or h.motion_id is not null), '{}') end,
     'cands', coalesce((select jsonb_agg(jsonb_build_object('id',c.id,'b',c.bldg,'l',c.label,'q',c.seq,'n',case when qj_can(s, 'elect') or qj_can(s, 'report') then coalesce(t.n,0) else 0 end) order by c.bldg, c.seq) from qj_cands c left join qj_tally t on t.cand_id = c.id), '[]'),
     'serials', (select count(*) from qj_serials),
     'hb', (select max(at) from qj_heartbeat where ok),
@@ -430,7 +448,7 @@ begin
     'feeSelf', greatest(0, qj_num(p_conf, 'feeSelf', 0)), 'feeProxy', greatest(0, qj_num(p_conf, 'feeProxy', 0)),
     'tempN', greatest(0, least(20, qj_num(p_conf, 'tempN', 3)::int)),
     'seats', seats, 'closed', false);
-  if (nc->>'mode') is distinct from coalesce(old->>'mode', 'named') and exists (select 1 from qj_votes) then
+  if (nc->>'mode') is distinct from coalesce(old->>'mode', 'named') and (exists (select 1 from qj_votes) or exists (select 1 from qj_manual)) then
     raise exception '已經開始計票，不能更改記名／無記名';
   end if;
   update qj_settings set conf = nc, updated_at = now() where id = 1;
@@ -446,12 +464,13 @@ begin
   if s.id is null then return null; end if;
   d := jsonb_build_object(
     '報到', (select count(*) from qj_checkins where in_at is not null),
-    '票', (select count(*) from qj_votes),
+    '票', (select count(*) from qj_votes) + (select coalesce(sum(y + n + a + x), 0) from qj_manual),
     '唱票', (select coalesce(sum(n), 0) from qj_tally),
     'sha256', encode(digest(
       coalesce((select string_agg((to_jsonb(c) - 'updated_at')::text, '' order by c.unit_id) from qj_checkins c), '') || '|' ||
       coalesce((select string_agg(to_jsonb(v)::text, '' order by v.motion_id, v.bkey) from qj_votes v), '') || '|' ||
-      coalesce((select string_agg(to_jsonb(t)::text, '' order by t.cand_id) from qj_tally t), ''), 'sha256'), 'hex'));
+      coalesce((select string_agg(to_jsonb(t)::text, '' order by t.cand_id) from qj_tally t), '') || '|' ||
+      coalesce((select string_agg((to_jsonb(h) - 'at' - 'sid')::text, '' order by h.motion_id) from qj_manual h), ''), 'sha256'), 'hex'));
   update qj_settings set conf = conf || jsonb_build_object('closed', coalesce(p_closed, true)), updated_at = now() where id = 1;
   perform qj_log(s, null, case when coalesce(p_closed, true) then '封存會議' else '解除封存' end, null, d);
   return d;
@@ -514,7 +533,8 @@ begin
   if exists (select 1 from jsonb_array_elements(p_rows) e where (e->>'id') !~ '^[MT][0-9]{1,2}$' or (e->>'kind') not in ('motion', 'temp')) then
     raise exception '議案編號格式不正確';
   end if;
-  if exists (select 1 from qj_votes v where v.motion_id not in (select e->>'id' from jsonb_array_elements(p_rows) e)) then
+  if exists (select 1 from qj_votes v where v.motion_id not in (select e->>'id' from jsonb_array_elements(p_rows) e))
+     or exists (select 1 from qj_manual h where h.motion_id not in (select e->>'id' from jsonb_array_elements(p_rows) e)) then
     raise exception '已經有票的議案不能刪除';
   end if;
   select coalesce(jsonb_agg(jsonb_build_object('id', id, 'title', title, 'cat', cat) order by kind, seq), '[]') into old from qj_motions;
@@ -540,7 +560,7 @@ begin
   if qj_closed() then return 'closed'; end if;
   select title into old from qj_motions where id = p_id and kind = 'temp';
   if not found then return 'bad'; end if;
-  if s.role <> 'admin' and exists (select 1 from qj_votes where motion_id = p_id) then return 'locked'; end if;
+  if s.role <> 'admin' and (exists (select 1 from qj_votes where motion_id = p_id) or exists (select 1 from qj_manual where motion_id = p_id)) then return 'locked'; end if;
   update qj_motions set title = left(coalesce(p_title, ''), 300) where id = p_id and kind = 'temp';
   perform qj_log(s, null, '修改臨時動議案由', p_id, jsonb_build_object('前', old, '後', left(coalesce(p_title, ''), 300)));
   return 'ok';
@@ -600,7 +620,7 @@ begin
   perform qj_log(s, null, '清除', p_what,
     jsonb_build_object('報到', (select count(*) from qj_checkins), '票', (select count(*) from qj_votes), '唱票', (select coalesce(sum(n), 0) from qj_tally)));
   if p_what in ('checkins','all') then delete from qj_checkins where true; end if;
-  if p_what in ('votes','all') then delete from qj_votes where true; end if;
+  if p_what in ('votes','all') then delete from qj_votes where true; delete from qj_manual where true; end if;
   if p_what in ('tally','all') then delete from qj_tally where true; delete from qj_tally_log where true; end if;
   return 'ok';
 end $$;
@@ -778,6 +798,29 @@ begin
   return 'ok';
 end $$;
 
+-- 手動輸入某一案的票數（人工點票）。輸入的是「手動這部分」的張數，會加在掃描的張數上；全部填 0 等於取消手動輸入。
+-- 只計張數、不含持分，所以同意門檻要算持分時不能用。每次都留操作紀錄。
+create function qj_manual_set(p_tok text, p_motion text, p_y int, p_n int, p_a int, p_x int, p_st text default null) returns text
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, false); o qj_manual; nw jsonb;
+begin
+  if s.id is null then return null; end if;
+  if not qj_can(s, 'vote') then return 'noperm'; end if;
+  if qj_closed() then return 'closed'; end if;
+  if not exists (select 1 from qj_motions where id = p_motion) then return 'bad'; end if;
+  if (select coalesce(conf->>'rule', 'g') not in ('g', 'g8') from qj_settings where id = 1) then return 'needshare'; end if;
+  if p_y is null or p_n is null or p_a is null or p_x is null or least(p_y, p_n, p_a, p_x) < 0 or greatest(p_y, p_n, p_a, p_x) > 9999 then return 'bad'; end if;
+  select * into o from qj_manual where motion_id = p_motion;
+  nw := jsonb_build_object('同意', p_y, '反對', p_n, '棄權', p_a, '無效', p_x);
+  if p_y + p_n + p_a + p_x = 0 then delete from qj_manual where motion_id = p_motion;
+  else
+    insert into qj_manual(motion_id, y, n, a, x, sid, at) values (p_motion, p_y, p_n, p_a, p_x, s.id, now())
+    on conflict (motion_id) do update set y = excluded.y, n = excluded.n, a = excluded.a, x = excluded.x, sid = excluded.sid, at = now();
+  end if;
+  perform qj_log(s, p_st, '手動輸入票數', p_motion, jsonb_build_object('前', case when o.motion_id is null then null else jsonb_build_object('同意', o.y, '反對', o.n, '棄權', o.a, '無效', o.x) end, '後', nw));
+  return 'ok';
+end $$;
+
 -- ── 選舉唱票：一次只能 +1 或 −1，每一筆都留紀錄 ─────────────
 -- 回傳目前票數；封存回 -1；沒有唱票權限回 -2；參數不對回 null
 create function qj_tally(p_tok text, p_cand text, p_delta int, p_st text default null) returns int
@@ -825,7 +868,7 @@ grant execute on function
   qj_motions_save(text, jsonb), qj_motion_title(text, text, text), qj_serials_make(text, text, numeric[]),
   qj_cands_save(text, jsonb), qj_reset(text, text),
   qj_checkin(text, text, timestamptz, text, jsonb), qj_checkout(text, text, timestamptz, text), qj_uncheck(text, text, text, text),
-  qj_vote(text, text, text, text, text, timestamptz), qj_vote_del(text, text, text, text),
+  qj_vote(text, text, text, text, text, timestamptz), qj_vote_del(text, text, text, text), qj_manual_set(text, text, int, int, int, int, text),
   qj_tally(text, text, int, text), qj_heartbeat(text, text)
 to anon, authenticated;
 
