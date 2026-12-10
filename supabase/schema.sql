@@ -93,6 +93,8 @@ create table if not exists qj_cands(
   seq int default 0
 );
 
+alter table qj_cands add column if not exists lot int not null default 0;   -- 同票抽籤：1 是抽中（同票時排前面）
+
 create table if not exists qj_tally(
   cand_id text primary key references qj_cands(id) on delete cascade,
   n int not null default 0
@@ -408,7 +410,7 @@ begin
                   from qj_votes q) z group by z.motion_id) v on v.motion_id = m.id
         left join qj_manual h on h.motion_id = m.id
         where v.motion_id is not null or h.motion_id is not null), '{}') end,
-    'cands', coalesce((select jsonb_agg(jsonb_build_object('id',c.id,'b',c.bldg,'l',c.label,'q',c.seq,'n',case when qj_can(s, 'elect') or qj_can(s, 'report') then coalesce(t.n,0) else 0 end) order by c.bldg, c.seq) from qj_cands c left join qj_tally t on t.cand_id = c.id), '[]'),
+    'cands', coalesce((select jsonb_agg(jsonb_build_object('id',c.id,'b',c.bldg,'l',c.label,'q',c.seq,'lot',c.lot,'n',case when qj_can(s, 'elect') or qj_can(s, 'report') then coalesce(t.n,0) else 0 end) order by c.bldg, c.seq) from qj_cands c left join qj_tally t on t.cand_id = c.id), '[]'),
     'serials', (select count(*) from qj_serials),
     'hb', (select max(at) from qj_heartbeat where ok),
     'hbany', (select max(at) from qj_heartbeat),
@@ -622,7 +624,7 @@ begin
     jsonb_build_object('報到', (select count(*) from qj_checkins), '票', (select count(*) from qj_votes), '唱票', (select coalesce(sum(n), 0) from qj_tally)));
   if p_what in ('checkins','all') then delete from qj_checkins where true; end if;
   if p_what in ('votes','all') then delete from qj_votes where true; delete from qj_manual where true; end if;
-  if p_what in ('tally','all') then delete from qj_tally where true; delete from qj_tally_log where true; end if;
+  if p_what in ('tally','all') then delete from qj_tally where true; delete from qj_tally_log where true; update qj_cands set lot = 0 where true; end if;
   return 'ok';
 end $$;
 
@@ -842,6 +844,33 @@ begin
   return n;
 end $$;
 
+-- 手動更新：直接設定某位候選人的總票數（人工點票時用），或登記同票抽籤的結果。每次都留紀錄。
+create function qj_tally_set(p_tok text, p_cand text, p_n int, p_lot int, p_st text default null) returns text
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, false); o int; ol int;
+begin
+  if s.id is null then return null; end if;
+  if not qj_can(s, 'elect') then return 'noperm'; end if;
+  if qj_closed() then return 'closed'; end if;
+  select lot into ol from qj_cands where id = p_cand;
+  if not found then return 'bad'; end if;
+  if (p_n is null and p_lot is null) or p_n < 0 or p_n > 9999 or p_lot not in (0, 1) then return 'bad'; end if;
+  if p_n is not null then
+    insert into qj_tally(cand_id, n) values (p_cand, 0) on conflict (cand_id) do nothing;
+    select t.n into o from qj_tally t where t.cand_id = p_cand for update;
+    if o is distinct from p_n then
+      update qj_tally t set n = p_n where t.cand_id = p_cand;
+      insert into qj_tally_log(cand_id, delta, sid, st) values (p_cand, p_n - o, s.id, left(p_st, 20));
+      perform qj_log(s, p_st, '手動設定票數', p_cand, jsonb_build_object('前', o, '後', p_n));
+    end if;
+  end if;
+  if p_lot is not null and p_lot is distinct from ol then
+    update qj_cands set lot = p_lot where id = p_cand;
+    perform qj_log(s, p_st, case when p_lot = 1 then '登記抽籤抽中' else '取消抽籤抽中' end, p_cand, null);
+  end if;
+  return 'ok';
+end $$;
+
 -- ── 心跳：GitHub Actions 每天呼叫一次，避免免費專案閒置暫停 ──
 -- 帶了正確金鑰的才算「已驗證」；管理頁只顯示已驗證的心跳時間
 create function qj_heartbeat(p_src text default 'action', p_key text default null) returns timestamptz
@@ -870,7 +899,7 @@ grant execute on function
   qj_cands_save(text, jsonb), qj_reset(text, text),
   qj_checkin(text, text, timestamptz, text, jsonb), qj_checkout(text, text, timestamptz, text), qj_uncheck(text, text, text, text),
   qj_vote(text, text, text, text, text, timestamptz), qj_vote_del(text, text, text, text), qj_manual_set(text, text, int, int, int, int, text),
-  qj_tally(text, text, int, text), qj_heartbeat(text, text)
+  qj_tally(text, text, int, text), qj_tally_set(text, text, int, int, text), qj_heartbeat(text, text)
 to anon, authenticated;
 
 -- 讓 API 重新讀取函式清單

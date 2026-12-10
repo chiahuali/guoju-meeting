@@ -563,18 +563,18 @@ function voteView() {
 function electResult(v) {
   const c = conf(), cands = (S?.cands || []).map(x => ({...x, n: v.tally.get(x.id) || 0}));
   const won = new Set(), atl = new Set(), alts = new Set(), ties = new Set(), byB = {};
-  const ord = (a, z) => z.n - a.n || a.q - z.q;
+  const ord = (a, z) => z.n - a.n || (+z.lot || 0) - (+a.lot || 0) || a.q - z.q, same = (a, z) => a.n === z.n && (+a.lot || 0) === (+z.lot || 0);   // 同票時，登記抽籤抽中的排前面
   for (const b of [...new Set(cands.map(x => x.b))]) {
     const arr = cands.filter(x => x.b === b).sort(ord), seats = +(c.seats?.[b] || 0); byB[b] = arr;
     arr.slice(0, seats).forEach(x => { if (x.n > 0) won.add(x.id); });
-    if (seats && arr[seats] && arr[seats].n === arr[seats - 1].n && arr[seats].n > 0) arr.filter(x => x.n === arr[seats - 1].n).forEach(x => ties.add(x.id));
+    if (seats && arr[seats] && same(arr[seats], arr[seats - 1]) && arr[seats].n > 0) arr.filter(x => same(x, arr[seats - 1])).forEach(x => ties.add(x.id));
   }
   const AL = +(c.seats?.['不分區'] || 0), rest = cands.filter(x => !won.has(x.id) && x.n > 0).sort(ord);
   rest.slice(0, AL).forEach(x => atl.add(x.id));
-  if (AL && rest[AL] && rest[AL].n === rest[AL - 1].n) rest.filter(x => x.n === rest[AL - 1].n).forEach(x => ties.add(x.id));
+  if (AL && rest[AL] && same(rest[AL], rest[AL - 1])) rest.filter(x => same(x, rest[AL - 1])).forEach(x => ties.add(x.id));
   for (const b of Object.keys(byB)) {
     const r2 = byB[b].filter(x => !won.has(x.id) && !atl.has(x.id) && x.n > 0); if (!r2[0]) continue;
-    alts.add(r2[0].id); if (r2[1] && r2[1].n === r2[0].n) r2.filter(x => x.n === r2[0].n).forEach(x => ties.add(x.id));
+    alts.add(r2[0].id); if (r2[1] && same(r2[1], r2[0])) r2.filter(x => same(x, r2[0])).forEach(x => ties.add(x.id));
   }
   const nm = set => cands.filter(x => set.has(x.id)).sort(ord);
   return {cands, won, atl, alts, ties, byB, AL, atlList: nm(atl), altList: nm(alts)};
@@ -585,20 +585,38 @@ function electView() {
   const arr = E.byB[UI.eb] || [];
   $('#main').innerHTML = !bs.length ? `<section class="c s4"><p class="empty">還沒有設定候選人。請用管理密碼到「管理」分頁新增。</p></section>` : `
   <section class="c s4" style="--i:0"><div class="chips">${bs.map(b => `<b class="chip ${b === UI.eb ? 'on' : ''}" data-b="${esc(b)}">${esc(b)} 棟<small>${+c.seats?.[b] || 0} 席</small></b>`).join('')}</div>
-    <div class="note">唱票時每唱一張就按一次「＋1」；按錯用「−1」修正。無效票不用按。每一次都會留下紀錄。</div>
+    <div class="note">唱票時每唱一張就按一次「＋1」；按錯用「−1」修正。無效票不用按。人工點完票要直接填總票數，或要登記同票抽籤的結果，按候選人那一列的「手動」。每一次都會留下紀錄。</div>
     ${arr.some(x => x.n > q.n) ? '<div class="note" style="color:var(--warn)"><b>有候選人的票數超過出席戶數，請核對。</b></div>' : ''}
-    ${arr.map(x => `<div class="cand ${E.won.has(x.id) || E.atl.has(x.id) ? 'won' : ''}"><div><b style="font-size:17px">${esc(x.l)}</b>${E.won.has(x.id) ? ' <span class="tag ok">當選</span>' : ''}${E.atl.has(x.id) ? ' <span class="tag ok">不分區當選</span>' : ''}${E.ties.has(x.id) ? ' <span class="tag d">同票，需抽籤</span>' : ''}${E.alts.has(x.id) ? ' <span class="tag g">候補</span>' : ''}</div>
-      <span class="n">${x.n}</span><button class="go ghost" data-d="${esc(x.id)}" style="min-height:48px">−1</button><button class="go acc plus" data-p="${esc(x.id)}">＋1</button></div>`).join('')}
+    ${arr.map(x => `<div class="cand ${E.won.has(x.id) || E.atl.has(x.id) ? 'won' : ''}"><div><b style="font-size:17px">${esc(x.l)}</b>${E.won.has(x.id) ? ' <span class="tag ok">當選</span>' : ''}${E.atl.has(x.id) ? ' <span class="tag ok">不分區當選</span>' : ''}${E.ties.has(x.id) ? ' <span class="tag d">同票，需抽籤</span>' : ''}${E.alts.has(x.id) ? ' <span class="tag g">候補</span>' : ''}${+x.lot ? ' <span class="tag g">抽籤抽中</span>' : ''}</div>
+      <button class="go ghost" data-me="${esc(x.id)}" style="min-height:48px">手動</button><span class="n">${x.n}</span><button class="go ghost" data-d="${esc(x.id)}" style="min-height:48px">−1</button><button class="go acc plus" data-p="${esc(x.id)}">＋1</button></div>`).join('')}
   </section>
   <section class="c s4" style="--i:1"><div class="cap"><span>目前結果</span><span>${bs.map(b => `${esc(b)} 棟 ${+c.seats?.[b] || 0} 席`).join('・')}・不分區 ${E.AL} 席</span></div>
     <div class="note" style="color:var(--ink)">${bs.map(b => `${esc(b)} 棟當選：${E.byB[b].filter(x => E.won.has(x.id)).map(x => esc(x.l) + ' ' + x.n + ' 票').join('、') || '—'}`).join('<br>')}
       <br>不分區當選：${E.atlList.map(x => esc(x.l) + ' ' + x.n + ' 票').join('、') || '—'}
       <br>候補：${bs.map(b => `${esc(b)} 棟 ${E.byB[b].filter(x => E.alts.has(x.id)).map(x => esc(x.l) + ' ' + x.n + ' 票').join('、') || '—'}`).join('；')}</div>
-    <div class="note">不分區是各棟名額選完後，從剩下的人裡不分棟取最高票；候補是每棟從還沒當選的人裡取最高票。同票時請現場抽籤，系統只會標示出來。</div></section>`;
+    <div class="note">不分區是各棟名額選完後，從剩下的人裡不分棟取最高票；候補是每棟從還沒當選的人裡取最高票。同票時請現場抽籤，再按那位候選人的「手動」登記抽中的人，系統會把他排在同票的人前面。</div></section>`;
   const m = $('#main');
   m.querySelectorAll('[data-b]').forEach(x => x.onclick = () => { UI.eb = x.dataset.b; saveUI(); render(); });
+  m.querySelectorAll('[data-me]').forEach(x => x.onclick = () => tallySheet(E.cands.find(k => k.id === x.dataset.me), E.ties.has(x.dataset.me)));
   m.querySelectorAll('[data-p]').forEach(x => x.onclick = () => enqueue('qj_tally', {p_cand: x.dataset.p, p_delta: 1, p_st: ST || '總站'}));
   m.querySelectorAll('[data-d]').forEach(x => x.onclick = () => enqueue('qj_tally', {p_cand: x.dataset.d, p_delta: -1, p_st: ST || '總站'}));
+}
+
+// 手動更新一位候選人：直接填總票數、登記同票抽籤結果（需要網路，不走離線佇列）
+function tallySheet(x, tied) {
+  if (!x) return;
+  if (Q.some(o => o.fn === 'qj_tally')) { toast('還有唱票紀錄沒上傳，等同步完再手動修改', 'bad'); return; }
+  sheet(`<h3>手動更新：${esc(x.l)}</h3>
+    <label class="f">總票數（目前 ${x.n} 票）<input id="tn" type="number" inputmode="numeric" min="0" max="9999" value="${x.n}"></label>
+    <label class="note" style="display:flex;gap:10px;align-items:center;cursor:pointer;color:var(--ink);font-size:15px"><input type="checkbox" id="tl" style="width:22px;height:22px;flex:none" ${+x.lot ? 'checked' : ''}> 同票抽籤時抽中（排在同票的人前面）</label>
+    <p class="note">${tied ? '這位候選人目前與別人同票。現場抽籤後，在抽中的那一位勾選上面這一項。' : '只有在同票時，抽籤的勾選才會影響結果。'}修改會記在操作紀錄裡。</p>
+    <button class="go big acc" id="okb">儲存</button><button class="go ghost" id="ax">取消</button>`, s => {
+    s.querySelector('#okb').onclick = async () => { const n = Math.round(+s.querySelector('#tn').value), lot = s.querySelector('#tl').checked ? 1 : 0;
+      if (!(n >= 0 && n <= 9999)) { toast('票數請填 0 到 9999', 'bad'); return; }
+      try { const r = await rpc('qj_tally_set', {p_cand: x.id, p_n: n, p_lot: lot, p_st: ST || '總站'});
+        if (r !== 'ok') { toast(r === 'noperm' ? '這組密碼沒有唱票的權限' : r === 'closed' ? '會議已封存，不能修改' : '沒有儲存，請再試一次', 'bad'); return; }
+        closeSheet(); toast(`${x.l}：${n} 票${lot ? '・抽籤抽中' : ''}`, 'ok'); await sync(true); render(); } catch (e) { toast(e.message, 'bad'); } };
+    s.querySelector('#ax').onclick = closeSheet; });
 }
 
 // ── 報表 ──
