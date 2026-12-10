@@ -740,11 +740,11 @@ function adminView() {
   <section class="c s2" style="--i:5"><div class="cap"><span>6. 列印</span></div>
     <label class="f">棟別<select id="pb"><option value="">全部</option>${v.bldgs.map(b => `<option>${esc(b)}</option>`).join('')}</select></label>
     <button class="go" id="p1">資料袋標籤與 QR（每戶一張，顯示在畫面上）</button>
-    <button class="go ghost" id="p2">議案選票（${c.mode === 'named' ? '記名' : '無記名'}，每頁 4 張）</button>
-    <button class="go ghost" id="p3">臨時動議選票</button>
-    <p class="note">用電腦的 Chrome 開啟列印，選 A4、邊界「無」或「最小」。</p>
+    <button class="go ghost" id="p2">議案選票（${c.mode === 'named' ? '記名' : '無記名'}，每頁 4 張，顯示在畫面上）</button>
+    <button class="go ghost" id="p3">臨時動議選票（顯示在畫面上）</button>
+    <p class="note">三個按鈕都只會先顯示在畫面上，不會直接送印表機；要印的時候再按畫面右上角的「列印」。列印請用電腦的 Chrome，選 A4、邊界「無」或「最小」。</p>
     ${c.mode === 'anon' && needShare() && rare ? `<p class="note" style="color:var(--warn)">提醒：有 ${rare} 種持分各自少於 5 戶。無記名選票上印有持分，這些戶的票有可能被對回戶別。</p>` : ''}
-    ${c.mode === 'anon' && S?.serials ? '<p class="note" style="color:var(--warn)">無記名選票已經產生過流水號。再印一次會讓先前印好的選票全部作廢。</p>' : ''}</section>
+    ${c.mode === 'anon' && S?.serials ? '<p class="note" style="color:var(--warn)">無記名選票已經產生過流水號。再打開一次（即使只是看、沒有印）就會重新產生，先前印好的選票全部作廢。</p>' : ''}</section>
 
   <section class="c s2" style="--i:6"><div class="cap"><span>7. 工作人員的密碼與權限</span><span id="acn"></span></div>
     <p class="note">可以設很多組密碼，每一組決定登入後能用哪些功能。沒勾的功能，用那組密碼登入的人看不到分頁，伺服器也會拒絕。管理密碼在下面的「8. 系統」更換。</p>
@@ -800,7 +800,7 @@ function adminView() {
   $('#cdgo').onclick = async () => { const rows = val('#cd').split(/\r?\n/).map(l => l.split(/,|，|\t/).map(x => x.trim())).filter(x => x[0] && x[1]).map((x, i) => ({id: 'c' + hash(x[0].toUpperCase() + '|' + x.slice(1).join(' ')), b: x[0].toUpperCase(), l: x.slice(1).join(' '), q: i}));
     try { await rpc('qj_cands_save', {p_rows: rows}); toast(`已儲存 ${rows.length} 位候選人`, 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
   $('#p1').onclick = () => showLabels(val('#pb'));
-  const pb2 = k => e => (c.mode === 'anon' && S?.serials ? confirm2(e.target, () => printBallots(val('#pb'), k), '會作廢先前印的選票，再按一次') : printBallots(val('#pb'), k));
+  const pb2 = k => e => (c.mode === 'anon' && S?.serials ? confirm2(e.target, () => printBallots(val('#pb'), k), '會重新產生流水號、作廢先前印的選票，再按一次') : printBallots(val('#pb'), k));
   $('#p2').onclick = pb2('motion');
   $('#p3').onclick = pb2('temp');
   const drawAc = async () => { let list; try { list = await rpc('qj_accounts_list'); } catch (e) { if ($('#acl')) $('#acl').innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
@@ -907,8 +907,20 @@ async function printBallots(b, kind) {
   }
   const pages = []; for (let i = 0; i < cards.length; i += 4) pages.push(`<div class="bals pgb">${cards.slice(i, i + 4).join('')}</div>`);
   const sumP = c.mode === 'anon' && needShare() ? `<div class="psum pgb"><h3>無記名選票裝袋對照</h3><p>依持分由小到大排列。裝資料袋時，依資料袋標籤上的持分放入相同持分的選票。</p>${(() => { const g = {}; us.forEach(u => { const s = fmt(u.s / v.TS * 100, 4); g[s] = (g[s] || 0) + 1; }); return '<table>' + Object.keys(g).sort((a, z) => a - z).map(s => `<tr><td>持分 ${s}%</td><td>${g[s]} 戶 × ${ms.length} 案</td></tr>`).join('') + '</table>'; })()}</div>` : '';
-  doPrint(sumP + pages.join(''));
+  showSheets(`${kind === 'temp' ? '臨時動議選票' : '議案選票'}（${c.mode === 'named' ? '記名' : '無記名'}）：${cards.length} 張・${pages.length} 頁`, sumP + pages.join(''),
+    c.mode === 'anon' ? '這批選票的流水號是剛剛產生的。要印請直接按右上角的「列印」；關閉後再打開會重新產生流水號，先前印好的無記名選票就會作廢。' : '這是印出來的樣子，每頁 4 張。同一戶的 QR 不會變，可以隨時再打開來看。');
 }
+// 選票：先把要印的版面顯示在畫面上；要印的時候再按右上角的「列印」
+function showSheets(title, html, note) {
+  let el = $('#viewer'); if (!el) { el = document.createElement('div'); el.id = 'viewer'; document.body.appendChild(el); }
+  el.innerHTML = `<div class="vbar"><b>${esc(title)}</b><button class="go ghost" id="vp">列印（A4）</button><button class="go" id="vx">關閉</button></div>
+    <p class="note" style="margin-bottom:12px">${esc(note)}</p><div class="vpages" id="vl">${html}</div>`;
+  const fit = () => { const w = $('#vl'); if (w) w.style.zoom = Math.min(1, (el.clientWidth - 48) / 794).toFixed(3); };
+  el.classList.add('on'); el.scrollTop = 0; fit(); el._fit = fit;
+  $('#vx').onclick = () => { el.classList.remove('on'); el.innerHTML = ''; el._fit = null; };
+  $('#vp').onclick = () => doPrint(html);
+}
+addEventListener('resize', () => { const el = $('#viewer'); if (el && el._fit) el._fit(); });
 
 // ═══ 啟動 ═══════════════════════════════════════════
 if (location.protocol === 'file:') $('#nav').hidden = false;
