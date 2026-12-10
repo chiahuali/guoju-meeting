@@ -642,8 +642,8 @@ function meView() {
     <p class="note">分站手機按「顯示交換碼」，總站手機按「掃描交換碼」，就能把報到和計票紀錄合併到總站。之後任何一台有網路，都會自動上傳，重複的會被系統擋下。（唱票不在交換範圍，請在總站唱票。）</p>
     <div class="chips"><button class="go ghost" id="x1">顯示交換碼</button><button class="go ghost" id="x2">掃描交換碼</button></div></section>
   <section class="c s4 hideproj" style="--i:2"><div class="cap"><span>登出</span><span>本機裝置代碼：${DEV}</span></div>
-    <p class="note">裝置代碼會顯示在畫面的浮水印上，也會記在操作紀錄裡。發 PIN 給工作人員時，請登記每支手機的代碼。</p>
-    <p class="note"><b>登出</b>：換另一組密碼登入時用（例如從報到 PIN 換成管理密碼）。還沒上傳的紀錄和本機姓名對照會留著。<br><b>登出並清除本機資料</b>：會議結束、報表都下載後，每支工作人員手機都要按這個，清掉留在手機裡的名冊和報到資料。${Q.length ? `<b style="color:var(--warn)">本機還有 ${Q.length} 筆沒上傳，清除後會遺失。</b>` : ''}</p>
+    <p class="note">裝置代碼會顯示在畫面的浮水印上，也會記在操作紀錄裡。發密碼給工作人員時，請登記每支手機的代碼。</p>
+    <p class="note"><b>登出</b>：換另一組密碼登入時用（例如從工作人員密碼換成管理密碼）。還沒上傳的紀錄和本機姓名對照會留著。<br><b>登出並清除本機資料</b>：會議結束、報表都下載後，每支工作人員手機都要按這個，清掉留在手機裡的名冊和報到資料。${Q.length ? `<b style="color:var(--warn)">本機還有 ${Q.length} 筆沒上傳，清除後會遺失。</b>` : ''}</p>
     <div class="chips"><button class="go ghost" id="lo">登出</button><button class="go bad" id="wipe">登出並清除本機資料</button></div></section>`;
   $('#stc2').onclick = () => { ST = ''; LS.set('st', ''); UI.bfSet = 0; saveUI(); render(); };
   $('#lo').onclick = () => { logout(); toast('已登出', 'ok'); };
