@@ -661,7 +661,7 @@ function adminView() {
     <div class="row2" id="c_cu" ${c.rule === 'c' ? '' : 'hidden'}><label class="f">出席人數 %<input type="number" id="c_cp" value="${+c.cp || 0}"></label><label class="f">出席持分 %<input type="number" id="c_cs" value="${+c.cs || 0}"></label><label class="f">同意人數 %<input type="number" id="c_vp" value="${+c.vp || 0}"></label><label class="f">同意持分 %<input type="number" id="c_vs" value="${+c.vs || 0}"></label></div>
     <label class="f">議案選票<select id="c_m"><option value="named" ${c.mode === 'named' ? 'selected' : ''}>記名：選票印戶別＋QR</option><option value="anon" ${c.mode === 'anon' ? 'selected' : ''}>${needShare() ? '無記名：選票印持分＋流水號 QR' : '無記名：選票只印流水號 QR'}</option></select></label>
     <div class="row2"><label class="f">出席費：本人<input type="number" id="c_f1" value="${+c.feeSelf || 0}"></label><label class="f">出席費：委託<input type="number" id="c_f2" value="${+c.feeProxy || 0}"></label></div>
-    <label class="f">臨時動議預留案數<input type="number" id="c_tn" min="0" max="9" value="${+c.tempN || 0}"></label>
+    <label class="f">臨時動議預留案數（最多 20 案）<input type="number" id="c_tn" min="0" max="20" value="${+c.tempN || 0}"></label>
     <div class="cap"><span>選舉席次</span></div><div class="row2">${v.bldgs.map(b => `<label class="f">${esc(b)} 棟<input type="number" min="0" data-seat="${esc(b)}" value="${esc(c.seats?.[b] ?? '')}"></label>`).join('') }<label class="f">不分區<input type="number" min="0" data-seat="不分區" value="${esc(c.seats?.['不分區'] ?? '')}"></label></div>
     <p class="note">${v.bldgs.length ? '' : '各棟的席次欄位要匯入名冊後才會出現。'}規約第11條：A、B、C 棟各 2 名、不分區 1 名，每棟另有候補 1 名。不分區是各棟名額選完後，從剩下的人裡不分棟取最高票。</p>
     <button class="go" id="c_go">儲存設定</button></section>
@@ -721,7 +721,7 @@ function adminView() {
   });
   $('#c_r').onchange = () => { $('#c_cu').hidden = val('#c_r') !== 'c'; };
   $('#c_go').onclick = async () => { const seats = {}; m.querySelectorAll('[data-seat]').forEach(x => { if (x.value !== '') seats[x.dataset.seat] = +x.value; });
-    const nc = {salt: c.salt || (rid() + rid()), title: val('#c_t').trim() || DEF.title, rule: val('#c_r'), cp: +val('#c_cp'), cs: +val('#c_cs'), vp: +val('#c_vp'), vs: +val('#c_vs'), mode: val('#c_m'), feeSelf: +val('#c_f1'), feeProxy: +val('#c_f2'), tempN: Math.max(0, Math.min(9, +val('#c_tn') || 0)), seats};
+    const nc = {salt: c.salt || (rid() + rid()), title: val('#c_t').trim() || DEF.title, rule: val('#c_r'), cp: +val('#c_cp'), cs: +val('#c_cs'), vp: +val('#c_vp'), vs: +val('#c_vs'), mode: val('#c_m'), feeSelf: +val('#c_f1'), feeProxy: +val('#c_f2'), tempN: Math.max(0, Math.min(20, +val('#c_tn') || 0)), seats};
     try { await rpc('qj_conf_save', {p_conf: nc}); await saveMotions(mrows(), nc.tempN); toast('設定已儲存', 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
   const ro = $('#ro'); ro.oninput = () => { const r = parseRoster(ro.value), tot = r.rows.reduce((a, x) => a + x.s, 0); $('#ropv').innerHTML = r.rows.length ? `可匯入 ${r.rows.length} 戶，持分合計 ${fmt(tot, 4)}${Math.abs(tot - 100) < .01 || Math.abs(tot - 1) < .0001 ? ' ✓' : '（不是 100，系統會以合計換算比例，請確認名冊是否完整）'}${r.errs.length ? '<br><b style="color:var(--warn)">' + r.errs.slice(0, 5).map(esc).join('<br>') + '</b>' : ''}` : ''; };
   $('#rogo').onclick = e => { const r = parseRoster(ro.value); if (!r.rows.length) { toast('沒有可匯入的資料', 'bad'); return; } if (r.errs.length) { toast('請先修正格式錯誤的行', 'bad'); return; }

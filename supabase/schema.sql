@@ -366,7 +366,7 @@ begin
     'vp', greatest(0, least(100, qj_num(p_conf, 'vp', 75))), 'vs', greatest(0, least(100, qj_num(p_conf, 'vs', 75))),
     'mode', case when p_conf->>'mode' in ('named', 'anon') then p_conf->>'mode' else 'named' end,
     'feeSelf', greatest(0, qj_num(p_conf, 'feeSelf', 0)), 'feeProxy', greatest(0, qj_num(p_conf, 'feeProxy', 0)),
-    'tempN', greatest(0, least(9, qj_num(p_conf, 'tempN', 3)::int)),
+    'tempN', greatest(0, least(20, qj_num(p_conf, 'tempN', 3)::int)),
     'seats', seats, 'closed', false);
   if (nc->>'mode') is distinct from coalesce(old->>'mode', 'named') and exists (select 1 from qj_votes) then
     raise exception '已經開始計票，不能更改記名／無記名';
