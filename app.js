@@ -17,8 +17,8 @@ const hash = s => { let h1 = 0xdeadbeef, h2 = 0x41c6ce57; for (const ch of Strin
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909); h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36); };
 const normName = s => String(s || '').replace(/\s+/g, '').replace(/[（(].*?[)）]/g, '');
-const REL = ['配偶', '有行為能力之直系血親', '本社區其他區分所有權人', '本戶承租人', '公司指派員工'];
-const DEF = {title: '第五屆區分所有權人會議', rule: '31', cp: 66.67, cs: 66.67, vp: 75, vs: 75, mode: 'named', seats: {}, tempN: 3, feeSelf: 1000, feeProxy: 300};
+const REL = ['配偶', '有行為能力之直系血親', '本社區其他區分所有權人', '本戶承租人'];   // 規約第6條第4項
+const DEF = {title: '第五屆區分所有權人會議', rule: 'g', cp: 66.67, cs: 66.67, vp: 75, vs: 75, mode: 'named', seats: {}, tempN: 3, feeSelf: 1000, feeProxy: 300};
 
 // ═══ 狀態 ═══════════════════════════════════════════
 let S = LS.get('snap', null);          // 伺服器最後一次的狀態
@@ -124,23 +124,32 @@ function view() {
 }
 const isIn = (v, id) => !!v.ck.get(id)?.in_at;
 const counted = (v, id) => { const c = v.ck.get(id); return !!(c && c.in_at && !c.excess); };
-function rules() {
+// 門檻。cat：'s' 重大事項（規約第7條第2項第1–5款）、'n' 一般事項。
+// q 是出席門檻（gt 為 true 表示要「過半數」，不含剛好一半）；v 是同意門檻，v.s 為 null 表示只計出席人數、不計持分
+function rules(cat) {
   const c = conf();
-  if (c.rule === '32') return {q: {n: 1 / 5, s: 1 / 5, min: 3, lab: '第32條 重新召集：3 人並 1/5 以上'}, v: {n: 1 / 2, s: 1 / 2, gt: true, lab: '出席人數及持分過半數同意'}};
-  if (c.rule === 'c') return {q: {n: c.cp / 100, s: c.cs / 100, min: 0, lab: `規約：人數 ${c.cp}%、持分 ${c.cs}% 以上`}, v: {n: c.vp / 100, s: c.vs / 100, gt: false, lab: `出席人數 ${c.vp}%、持分 ${c.vs}% 以上同意`}};
-  return {q: {n: 2 / 3, s: 2 / 3, min: 0, lab: '第31條：2/3 以上出席'}, v: {n: 3 / 4, s: 3 / 4, gt: false, lab: '出席人數及持分 3/4 以上同意'}};
+  if (c.rule === 'g') return cat === 's'
+    ? {q: {n: 2 / 3, s: 2 / 3, min: 0, lab: '規約第7條 重大事項：2/3 以上出席'}, v: {n: 3 / 4, s: null, gt: false, lab: '出席人數 3/4 以上同意'}}
+    : {q: {n: 1 / 2, s: 1 / 2, min: 0, gt: true, lab: '規約第7條 一般事項：過半數出席'}, v: {n: 1 / 2, s: null, gt: true, lab: '出席人數過半數同意'}};
+  if (c.rule === 'g8') return {q: {n: 1 / 5, s: 1 / 5, min: 3, lab: '規約第8條 重新召集：3 人並 1/5 以上出席'}, v: {n: 1 / 2, s: null, gt: true, lab: '出席人數過半數同意'}};
+  if (c.rule === '32') return {q: {n: 1 / 5, s: 1 / 5, min: 3, lab: '條例第32條 重新召集：3 人並 1/5 以上'}, v: {n: 1 / 2, s: 1 / 2, gt: true, lab: '出席人數及持分過半數同意'}};
+  if (c.rule === 'c') return {q: {n: c.cp / 100, s: c.cs / 100, min: 0, lab: `自訂：人數 ${c.cp}%、持分 ${c.cs}% 以上`}, v: {n: c.vp / 100, s: c.vs / 100, gt: false, lab: `出席人數 ${c.vp}%、持分 ${c.vs}% 以上同意`}};
+  return {q: {n: 2 / 3, s: 2 / 3, min: 0, lab: '條例第31條：2/3 以上出席'}, v: {n: 3 / 4, s: 3 / 4, gt: false, lab: '出席人數及持分 3/4 以上同意'}};
 }
+const needShare = () => !['g', 'g8'].includes(conf().rule);            // 同意門檻要不要算持分
+const catOf = mo => (S?.motions || []).find(m => m.id === mo)?.cat === 's' ? 's' : 'n';
+const mainCat = () => conf().rule === 'g' && (S?.motions || []).some(m => m.cat === 's') ? 's' : 'n';   // 總覽以最嚴的那一類顯示
 const EPS = 1e-9;
 const meets = (x, tot, p, gt) => gt ? x > tot * p + EPS : x >= tot * p - EPS;
-function quorum(v) {
-  const R = rules().q;
+function quorum(v, cat) {
+  const R = rules(cat).q;
   const att = v.units.filter(u => counted(v, u.id));
   const n = att.length, s = att.reduce((a, u) => a + +u.s, 0);
-  const needN = Math.max(R.min, Math.ceil(v.N * R.n - EPS));
-  const okN = v.N > 0 && n >= needN, okS = v.TS > 0 && meets(s, v.TS, R.s);
+  const needN = Math.max(R.min, R.gt ? Math.floor(v.N * R.n + EPS) + 1 : Math.ceil(v.N * R.n - EPS));
+  const okN = v.N > 0 && n >= needN, okS = v.TS > 0 && meets(s, v.TS, R.s, R.gt);
   // 達標時間
   let hit = null;
-  if (okN && okS) { const arr = att.map(u => ({t: v.ck.get(u.id).in_at, s: +u.s})).sort((a, b) => a.t < b.t ? -1 : 1); let cn = 0, cs = 0; for (const x of arr) { cn++; cs += x.s; if (cn >= needN && meets(cs, v.TS, R.s)) { hit = x.t; break; } } }
+  if (okN && okS) { const arr = att.map(u => ({t: v.ck.get(u.id).in_at, s: +u.s})).sort((a, b) => a.t < b.t ? -1 : 1); let cn = 0, cs = 0; for (const x of arr) { cn++; cs += x.s; if (cn >= needN && meets(cs, v.TS, R.s, R.gt)) { hit = x.t; break; } } }
   return {R, n, s, needN, okN, okS, ok: okN && okS, hit, gapN: Math.max(0, needN - n), gapS: Math.max(0, v.TS * R.s - s)};
 }
 
@@ -263,7 +272,7 @@ function voteScan(text) {
   else { if (md !== 'anon') return {ok: false, msg: '目前設定為記名，這是無記名選票'}; key = send = 'S:' + p.ser; s = p.s; }
   const old = v.votes.get(mo + '|' + key); if (old) return {ok: false, msg: `重複：已計為「${CH[old.c]}」`};
   enqueue('qj_vote', {p_motion: mo, p_key: send, p_choice: UI.ch, p_st: ST || '總站', p_at: nowIso()}, {s, u: uid});
-  return {ok: true, msg: `${uid || '持分 ' + fmt(s, 4)}：${CH[UI.ch]}`};
+  return {ok: true, msg: `${uid || (s ? '持分 ' + fmt(s, 4) : '無記名票')}：${CH[UI.ch]}`};
 }
 const CH = {Y: '同意', N: '反對', A: '棄權', X: '無效'};
 // 登出：登入憑證和從伺服器抓下來的資料會清掉；還沒上傳的紀錄、本機姓名對照、站別會留著
@@ -319,16 +328,18 @@ function stationPick() {
 
 // ── 總覽 ──
 function boardView() {
-  const v = view(), q = quorum(v), c = conf(), r = rules();
+  const v = view(), mc = mainCat(), q = quorum(v, mc), c = conf(), r = rules(mc), qn = mc === 's' ? quorum(v, 'n') : null;
+  const gap = x => `尚差 ${x.gapN} 戶${x.okS ? '' : `、持分 ${pct(x.gapS / (v.TS || 1))}`}`;
   const proxyN = [...v.ck.values()].filter(x => x.in_at && x.proxy).length, exN = [...v.ck.values()].filter(x => x.in_at && x.excess).length;
   const outN = [...v.ck.values()].filter(x => x.out_at).length;
   const bar = (val, tot, p, ok, lab) => `<div class="gauge"><i class="${ok ? 'ok' : ''}" style="width:${Math.min(100, tot ? val / tot * 100 : 0)}%"></i><div class="mk ${p > .7 ? 'rt' : ''}" style="left:${p * 100}%"><span>${esc(lab)}</span></div></div>`;
   const it = v.units.reduce((a, u) => { a[u.i || ''] = (a[u.i || ''] || 0) + 1; return a; }, {});
   const pre = v.units.filter(u => u.i === 'self' || u.i === 'proxy'), preS = pre.reduce((a, u) => a + +u.s, 0);
-  const preOk = pre.length >= q.needN && meets(preS, v.TS, r.q.s);
+  const preOk = pre.length >= q.needN && meets(preS, v.TS, r.q.s, r.q.gt);
   $('#main').innerHTML = `
   <section class="c ${q.ok ? 'acc' : 'dark'} s4" style="--i:0"><div class="cap"><span>${esc(r.q.lab)}</span><span class="hideproj"><button class="go ghost" id="proj" style="min-height:34px;padding:0 14px;background:rgba(255,255,255,.15);color:inherit">投影模式</button></span></div>
-    <div class="verdict">${q.ok ? '已達成會門檻，可以開會' : `尚差 ${q.gapN} 戶${q.okS ? '' : `、持分 ${pct(q.gapS / (v.TS || 1))}`}`}</div>
+    <div class="verdict">${!v.N ? '尚未匯入名冊' : q.ok ? (qn ? '已達門檻，全部議案都可以表決' : '已達成會門檻，可以開會') : qn?.ok ? '一般事項可以開議' : gap(qn || q)}</div>
+    ${qn && !q.ok ? `<div class="note" style="font-size:15px">${qn.ok ? `重大事項（2/3 以上出席）${gap(q)}` : `以上是一般事項（過半數出席）的差距；重大事項（2/3 以上出席）${gap(q)}`}</div>` : ''}
     <div class="note">${q.hit ? `於 ${tm(q.hit)} 達到門檻・` : ''}全社區 ${v.N} 戶・委託出席 ${proxyN} 戶${exN ? `（其中 ${exN} 戶受託超過 1/5，不計入）` : ''}${outN ? `・已簽退 ${outN} 戶` : ''}</div></section>
   <section class="c s2" style="--i:1"><div class="cap"><span>出席戶數</span><span>${q.okN ? '✓ 人數達標' : '未達'}</span></div>
     <div class="num">${q.n}<small>/ ${v.N} 戶</small></div>
@@ -423,15 +434,15 @@ function proxySheet(id) {
 // ── 計票 ──
 function motionsList() { const ms = (S?.motions || []).slice(); return ms.sort((a, b) => (a.kind === b.kind ? a.seq - b.seq : a.kind === 'motion' ? -1 : 1)); }
 function tallyMotion(v, mo) {
-  const q = quorum(v), R = rules().v, g = S?.agg?.[mo] || {};
+  const cat = catOf(mo), q = quorum(v, cat), R = rules(cat).v, g = S?.agg?.[mo] || {}, headOnly = R.s == null;
   const by = {}; for (const k of ['Y', 'N', 'A', 'X']) by[k] = {n: +(g[k]?.n || 0), s: +(g[k]?.s || 0)};
   let tot = +(g.tot || 0), excl = +(g.excl || 0);
   const ok = x => !x.u || counted(v, x.u);   // 記名票：該戶要已報到且未超過委託上限才計入
   for (const x of v.votes.values()) if (x.m === mo && x.pend && by[x.c]) { if (ok(x)) { by[x.c].n++; by[x.c].s += +x.s; tot++; } else excl++; }
   for (const x of v.gone) if (x.m === mo && by[x.c]) { if (ok(x)) { by[x.c].n = Math.max(0, by[x.c].n - 1); by[x.c].s = Math.max(0, by[x.c].s - +x.s); tot = Math.max(0, tot - 1); } else excl = Math.max(0, excl - 1); }
-  const okN = q.n > 0 && meets(by.Y.n, q.n, R.n, R.gt), okS = q.s > 0 && meets(by.Y.s, q.s, R.s, R.gt);
+  const okN = q.n > 0 && meets(by.Y.n, q.n, R.n, R.gt), okS = headOnly || (q.s > 0 && meets(by.Y.s, q.s, R.s, R.gt));
   const needN = R.gt ? Math.floor(q.n * R.n + EPS) + 1 : Math.ceil(q.n * R.n - EPS);
-  return {by, okN, okS, pass: okN && okS, needN, att: q.n, attS: q.s, none: Math.max(0, q.n - tot), over: Math.max(0, tot - q.n), tot, excl, R};
+  return {by, okN, okS, qok: q.ok, pass: q.ok && okN && okS, cat, headOnly, qlab: rules(cat).q.lab, needN, att: q.n, attS: q.s, none: Math.max(0, q.n - tot), over: Math.max(0, tot - q.n), tot, excl, R};
 }
 const used = (v, m) => m.kind !== 'temp' || !!m.title || [...v.votes.values()].some(x => x.m === m.id) || !!(S?.agg?.[m.id]?.tot || S?.agg?.[m.id]?.excl);
 function voteView() {
@@ -441,7 +452,7 @@ function voteView() {
   const recent = m ? [...v.votes.values()].filter(x => x.m === m.id && (x.mine || x.pend)).sort((a, b) => a.at < b.at ? 1 : -1).slice(0, 12) : [];
   $('#main').innerHTML = !ms.length ? `<section class="c s4"><p class="empty">還沒有設定議案。請用管理密碼到「管理」分頁新增議案。</p></section>` : `
   <section class="c s4" style="--i:0"><div class="chips">${ms.map(x => `<b class="chip ${x.id === UI.mo ? 'on' : ''}" data-m="${esc(x.id)}">${x.kind === 'temp' ? '臨時動議 ' + x.seq : '議案 ' + x.seq}</b>`).join('')}</div>
-    <div class="verdict" style="font-size:20px">${esc(m.title || (m.kind === 'temp' ? '（案由未填）' : ''))}</div>
+    <div class="verdict" style="font-size:20px">${esc(m.title || (m.kind === 'temp' ? '（案由未填）' : ''))}${conf().rule === 'g' ? ` <span class="tag ${t.cat === 's' ? 'd' : 'r'}" style="vertical-align:middle">${t.cat === 's' ? '重大事項' : '一般事項'}</span>` : ''}</div>
     ${m.kind === 'temp' ? `<div class="scanbtn"><input type="text" id="tt" placeholder="輸入臨時動議案由" value="${esc(m.title || '')}"><button class="go ghost" id="ttgo">儲存</button></div>` : ''}
     <div class="note">先把選票分成同意、反對、棄權、無效四疊；選好下面的類別，再掃那一疊。</div>
     <div class="choice">${['Y', 'N', 'A', 'X'].map(k => `<b class="${k} ${UI.ch === k ? 'on' : ''}" data-c="${k}">${CH[k]}</b>`).join('')}</div>
@@ -449,18 +460,18 @@ function voteView() {
     ${conf().mode === 'named' ? `<div class="scanbtn"><input type="search" id="vq" placeholder="QR 掃不到時：輸入戶別，按 Enter" autocomplete="off"></div>` : ''}
   </section>
   <section class="c ${t.pass ? 'acc' : 'dark'} s2" style="--i:1"><div class="cap"><span>${esc(t.R.lab)}</span><span>目前結果</span></div>
-    <div class="verdict">${t.pass ? '通過' : '未通過'}</div>
+    <div class="verdict">${!t.qok ? '未達出席門檻' : t.pass ? '通過' : '未通過'}</div>
     <div class="gk" style="grid-template-columns:repeat(2,minmax(0,1fr))"><div class="k"><span>同意戶數</span><b>${t.by.Y.n} / ${t.att}</b><small>需 ${t.needN} 戶 ${t.okN ? '✓' : ''}</small></div>
-      <div class="k"><span>同意持分（占出席）</span><b>${pct(t.attS ? t.by.Y.s / t.attS : 0)}</b><small>門檻 ${t.R.gt ? '超過' : ''}${pct(t.R.s)} ${t.okS ? '✓' : ''}</small></div></div>
-    <div class="note">出席以「已報到且未超過委託上限」計，共 ${t.att} 戶。</div></section>
+      ${t.headOnly ? `<div class="k"><span>出席門檻</span><b>${t.qok ? '已達' : '未達'}</b><small>${esc(t.qlab)}</small></div>` : `<div class="k"><span>同意持分（占出席）</span><b>${pct(t.attS ? t.by.Y.s / t.attS : 0)}</b><small>門檻 ${t.R.gt ? '超過' : ''}${pct(t.R.s)} ${t.okS ? '✓' : ''}</small></div>`}</div>
+    <div class="note">出席以「已報到且未超過委託上限」計，共 ${t.att} 戶。${t.headOnly ? '依規約，同意只計出席人數，不計持分。' : ''}${t.qok ? '' : '<b>出席還沒達到這一類議案的門檻，目前不能作成決議。</b>'}</div></section>
   <section class="c s2" style="--i:2"><div class="cap"><span>開票明細</span><span>已掃 ${t.tot} 張</span></div>
-    <div class="tw"><table><tr><th>類別</th><th class="r">張數</th><th class="r">持分</th></tr>
-      ${['Y', 'N', 'A', 'X'].map(k => `<tr><td>${CH[k]}</td><td class="r">${t.by[k].n}</td><td class="r">${pct(t.by[k].s / (v.TS || 1))}</td></tr>`).join('')}
+    <div class="tw"><table><tr><th>類別</th><th class="r">張數</th><th class="r">${t.headOnly ? '' : '持分'}</th></tr>
+      ${['Y', 'N', 'A', 'X'].map(k => `<tr><td>${CH[k]}</td><td class="r">${t.by[k].n}</td><td class="r">${t.headOnly ? '' : pct(t.by[k].s / (v.TS || 1))}</td></tr>`).join('')}
       <tr><td>出席未投（推算）</td><td class="r">${t.none}</td><td class="r"></td></tr></table></div>
     <div class="note">「出席未投」要等反對、棄權、無效都掃完才準。</div>
     ${t.excl ? `<div class="note" style="color:var(--warn)">另有 ${t.excl} 張不計入（該戶已取消報到，或受託超過 1/5）。</div>` : ''}
     ${t.over ? `<div class="note" style="color:var(--warn)"><b>票數比出席戶數多 ${t.over} 張，請清點紙本選票。</b></div>` : ''}
-    ${recent.length ? `<div class="cap"><span>本機最近掃描</span></div><div class="ulist">${recent.map(x => `<div class="urow" style="cursor:default"><span class="u" style="font-size:14px">${esc(x.u || '持分 ' + fmt(x.s, 4))}</span><span class="w"><small>${CH[x.c]}・${tm(x.at)}${x.pend ? '・待上傳' : ''}</small></span><button class="go ghost" style="min-height:36px" data-del="${esc(x.k)}">刪除</button></div>`).join('')}</div>` : ''}
+    ${recent.length ? `<div class="cap"><span>本機最近掃描</span></div><div class="ulist">${recent.map(x => `<div class="urow" style="cursor:default"><span class="u" style="font-size:14px">${esc(x.u || (+x.s ? '持分 ' + fmt(x.s, 4) : '無記名票'))}</span><span class="w"><small>${CH[x.c]}・${tm(x.at)}${x.pend ? '・待上傳' : ''}</small></span><button class="go ghost" style="min-height:36px" data-del="${esc(x.k)}">刪除</button></div>`).join('')}</div>` : ''}
   </section>`;
   if (!ms.length) return;
   const mm = $('#main');
@@ -474,16 +485,25 @@ function voteView() {
 }
 
 // ── 選舉 ──
+// 選舉結果（規約第11條）：各棟依票數取前幾名；不分區是各棟名額選完後，剩下的人不分棟比票數；每棟另取候補 1 名
 function electResult(v) {
   const c = conf(), cands = (S?.cands || []).map(x => ({...x, n: v.tally.get(x.id) || 0}));
-  const won = new Set(), ties = new Set(); const byB = {};
+  const won = new Set(), atl = new Set(), alts = new Set(), ties = new Set(), byB = {};
+  const ord = (a, z) => z.n - a.n || a.q - z.q;
   for (const b of [...new Set(cands.map(x => x.b))]) {
-    const arr = cands.filter(x => x.b === b).sort((a, z) => z.n - a.n || a.q - z.q), seats = +(c.seats?.[b] || 0); byB[b] = arr;
+    const arr = cands.filter(x => x.b === b).sort(ord), seats = +(c.seats?.[b] || 0); byB[b] = arr;
     arr.slice(0, seats).forEach(x => { if (x.n > 0) won.add(x.id); });
     if (seats && arr[seats] && arr[seats].n === arr[seats - 1].n && arr[seats].n > 0) arr.filter(x => x.n === arr[seats - 1].n).forEach(x => ties.add(x.id));
   }
-  const rest = cands.filter(x => !won.has(x.id)).sort((a, z) => z.n - a.n); const alt = rest[0] && rest[0].n > 0 ? rest[0] : null;
-  return {cands, won, ties, byB, alt};
+  const AL = +(c.seats?.['不分區'] || 0), rest = cands.filter(x => !won.has(x.id) && x.n > 0).sort(ord);
+  rest.slice(0, AL).forEach(x => atl.add(x.id));
+  if (AL && rest[AL] && rest[AL].n === rest[AL - 1].n) rest.filter(x => x.n === rest[AL - 1].n).forEach(x => ties.add(x.id));
+  for (const b of Object.keys(byB)) {
+    const r2 = byB[b].filter(x => !won.has(x.id) && !atl.has(x.id) && x.n > 0); if (!r2[0]) continue;
+    alts.add(r2[0].id); if (r2[1] && r2[1].n === r2[0].n) r2.filter(x => x.n === r2[0].n).forEach(x => ties.add(x.id));
+  }
+  const nm = set => cands.filter(x => set.has(x.id)).sort(ord);
+  return {cands, won, atl, alts, ties, byB, AL, atlList: nm(atl), altList: nm(alts)};
 }
 function electView() {
   const v = view(), c = conf(), E = electResult(v), bs = Object.keys(E.byB), q = quorum(v);
@@ -493,11 +513,14 @@ function electView() {
   <section class="c s4" style="--i:0"><div class="chips">${bs.map(b => `<b class="chip ${b === UI.eb ? 'on' : ''}" data-b="${esc(b)}">${esc(b)} 棟<small>${+c.seats?.[b] || 0} 席</small></b>`).join('')}</div>
     <div class="note">唱票時每唱一張就按一次「＋1」；按錯用「−1」修正。無效票不用按。每一次都會留下紀錄。</div>
     ${arr.some(x => x.n > q.n) ? '<div class="note" style="color:var(--warn)"><b>有候選人的票數超過出席戶數，請核對。</b></div>' : ''}
-    ${arr.map(x => `<div class="cand ${E.won.has(x.id) ? 'won' : ''}"><div><b style="font-size:17px">${esc(x.l)}</b>${E.won.has(x.id) ? ' <span class="tag ok">當選</span>' : ''}${E.ties.has(x.id) ? ' <span class="tag d">同票，需抽籤</span>' : ''}${E.alt?.id === x.id ? ' <span class="tag g">候補</span>' : ''}</div>
+    ${arr.map(x => `<div class="cand ${E.won.has(x.id) || E.atl.has(x.id) ? 'won' : ''}"><div><b style="font-size:17px">${esc(x.l)}</b>${E.won.has(x.id) ? ' <span class="tag ok">當選</span>' : ''}${E.atl.has(x.id) ? ' <span class="tag ok">不分區當選</span>' : ''}${E.ties.has(x.id) ? ' <span class="tag d">同票，需抽籤</span>' : ''}${E.alts.has(x.id) ? ' <span class="tag g">候補</span>' : ''}</div>
       <span class="n">${x.n}</span><button class="go ghost" data-d="${esc(x.id)}" style="min-height:48px">−1</button><button class="go acc plus" data-p="${esc(x.id)}">＋1</button></div>`).join('')}
   </section>
-  <section class="c s4" style="--i:1"><div class="cap"><span>目前當選（各棟依得票高低）</span><span>候補：${E.alt ? esc(E.alt.l) + '（' + E.alt.n + ' 票）' : '—'}</span></div>
-    <div class="note">${bs.map(b => `${esc(b)} 棟：${E.byB[b].filter(x => E.won.has(x.id)).map(x => esc(x.l) + ' ' + x.n + ' 票').join('、') || '—'}`).join('<br>')}</div></section>`;
+  <section class="c s4" style="--i:1"><div class="cap"><span>目前結果</span><span>${bs.map(b => `${esc(b)} 棟 ${+c.seats?.[b] || 0} 席`).join('・')}・不分區 ${E.AL} 席</span></div>
+    <div class="note" style="color:var(--ink)">${bs.map(b => `${esc(b)} 棟當選：${E.byB[b].filter(x => E.won.has(x.id)).map(x => esc(x.l) + ' ' + x.n + ' 票').join('、') || '—'}`).join('<br>')}
+      <br>不分區當選：${E.atlList.map(x => esc(x.l) + ' ' + x.n + ' 票').join('、') || '—'}
+      <br>候補：${bs.map(b => `${esc(b)} 棟 ${E.byB[b].filter(x => E.alts.has(x.id)).map(x => esc(x.l) + ' ' + x.n + ' 票').join('、') || '—'}`).join('；')}</div>
+    <div class="note">不分區是各棟名額選完後，從剩下的人裡不分棟取最高票；候補是每棟從還沒當選的人裡取最高票。同票時請現場抽籤，系統只會標示出來。</div></section>`;
   const m = $('#main');
   m.querySelectorAll('[data-b]').forEach(x => x.onclick = () => { UI.eb = x.dataset.b; saveUI(); render(); });
   m.querySelectorAll('[data-p]').forEach(x => x.onclick = () => enqueue('qj_tally', {p_cand: x.dataset.p, p_delta: 1, p_st: ST || '總站'}));
@@ -506,12 +529,12 @@ function electView() {
 
 // ── 報表 ──
 function reportView() {
-  const v = view(), q = quorum(v), c = conf(), E = electResult(v), ms = motionsList();
+  const v = view(), mc = mainCat(), q = quorum(v, mc), c = conf(), E = electResult(v), ms = motionsList();
   const ins = v.units.filter(u => isIn(v, u.id)), fee = ins.filter(u => v.ck.get(u.id).out_at);
   const feeSum = fee.reduce((a, u) => a + (v.ck.get(u.id).proxy ? +c.feeProxy : +c.feeSelf), 0);
-  const sum = [`國聚之境社區 ${c.title} 出席與表決摘要`, `全社區 ${v.N} 戶；出席 ${q.n} 戶（${pct(q.n / (v.N || 1))}），出席持分 ${pct(q.s / (v.TS || 1))}。${q.ok ? `於 ${tm(q.hit)} 達到法定出席門檻（${rules().q.lab}）。` : `未達法定出席門檻（${rules().q.lab}）。`}`]
-    .concat(ms.filter(m => used(v, m)).map(m => { const t = tallyMotion(v, m.id); return t.tot ? `${m.kind === 'temp' ? '臨時動議' : '議案'}${m.seq}「${m.title || ''}」：同意 ${t.by.Y.n} 戶（占出席持分 ${pct(t.attS ? t.by.Y.s / t.attS : 0)}）、反對 ${t.by.N.n}、棄權 ${t.by.A.n}、無效 ${t.by.X.n}，${t.pass ? '通過' : '未通過'}。` : `議案${m.seq}「${m.title || ''}」：尚未計票。`; }))
-    .concat(Object.keys(E.byB).length ? [`第五屆管理委員選舉當選：${Object.keys(E.byB).map(b => b + '棟 ' + E.byB[b].filter(x => E.won.has(x.id)).map(x => x.l + '（' + x.n + '票）').join('、')).join('；')}；候補：${E.alt ? E.alt.l + '（' + E.alt.n + '票）' : '無'}。`] : []).join('\n');
+  const sum = [`國聚之境社區 ${c.title} 出席與表決摘要`, `全社區 ${v.N} 戶；出席 ${q.n} 戶（${pct(q.n / (v.N || 1))}），出席持分 ${pct(q.s / (v.TS || 1))}。${q.ok ? `於 ${tm(q.hit)} 達到出席門檻（${rules(mc).q.lab}）。` : (mc === 's' && quorum(v, 'n').ok ? `一般事項已達出席門檻（於 ${tm(quorum(v, 'n').hit)} 達到過半數）；重大事項未達出席門檻（2/3 以上）。` : `未達出席門檻（${rules(mc).q.lab}）。`)}`]
+    .concat(ms.filter(m => used(v, m)).map(m => { const t = tallyMotion(v, m.id), nm = `${m.kind === 'temp' ? '臨時動議' : '議案'}${m.seq}「${m.title || ''}」${c.rule === 'g' ? (t.cat === 's' ? '（重大事項）' : '（一般事項）') : ''}`; return !t.tot ? `${nm}：尚未計票。` : `${nm}：出席 ${t.att} 戶，同意 ${t.by.Y.n} 戶${t.headOnly ? `（需 ${t.needN} 戶）` : `（占出席持分 ${pct(t.attS ? t.by.Y.s / t.attS : 0)}）`}、反對 ${t.by.N.n}、棄權 ${t.by.A.n}、無效 ${t.by.X.n}，${!t.qok ? '出席未達門檻，未能決議' : t.pass ? '通過' : '未通過'}。`; }))
+    .concat(Object.keys(E.byB).length ? [`管理委員選舉當選：${Object.keys(E.byB).map(b => b + '棟 ' + (E.byB[b].filter(x => E.won.has(x.id)).map(x => x.l + '（' + x.n + '票）').join('、') || '無')).join('；')}；不分區 ${E.atlList.map(x => x.l + '（' + x.n + '票）').join('、') || '無'}；候補：${E.altList.map(x => x.b + '棟 ' + x.l + '（' + x.n + '票）').join('、') || '無'}。`] : []).join('\n');
   $('#main').innerHTML = `
   <section class="c s2" style="--i:0"><div class="cap"><span>會議摘要</span></div><div class="note" style="white-space:pre-wrap;color:var(--ink)">${esc(sum)}</div><button class="go" id="cp">複製摘要</button></section>
   <section class="c s2" style="--i:1"><div class="cap"><span>下載（Excel 可直接開）</span></div>
@@ -536,8 +559,8 @@ function reportView() {
   $('#d1').onclick = () => download('出席明細.csv', [['棟別', '戶別', '持分(%)', '所有權人', '簽到時間', '報到站', '方式', '委託關係', '代理人', '超過1/5不計', '簽退時間']].concat(v.units.map(u => { const k = v.ck.get(u.id) || {}; return [u.b, u.id, fmt(u.s / v.TS * 100, 4), nm(u.id), tm(k.in_at), k.in_st || '', k.in_at ? (k.proxy ? '委託' : '本人') : '未到', k.proxy_rel || '', PXN[u.id] || k.proxy_label || '', k.excess ? '是' : '', tm(k.out_at)]; })));
   $('#d2').onclick = () => download('出席費名單.csv', [['棟別', '戶別', '所有權人', '方式', '代理人', '簽到', '簽退', '金額']].concat(fee.map(u => { const k = v.ck.get(u.id); return [u.b, u.id, nm(u.id), k.proxy ? '委託' : '本人', PXN[u.id] || k.proxy_label || '', tm(k.in_at), tm(k.out_at), k.proxy ? c.feeProxy : c.feeSelf]; })).concat([['', '', '', '', '', '', '合計', feeSum]]));
   $('#d3').onclick = () => download('未到名單.csv', [['棟別', '戶別', '所有權人', '持分(%)', '意願調查']].concat(v.units.filter(u => !isIn(v, u.id)).map(u => [u.b, u.id, nm(u.id), fmt(u.s / v.TS * 100, 4), {self: '親自', proxy: '委託', no: '不克'}[u.i] || '未回'])));
-  $('#d4').onclick = () => download('表決結果.csv', [['議案', '案由', '出席戶數', '出席持分(%)', '同意戶', '同意持分占出席(%)', '反對', '棄權', '無效', '出席未投', '結果']].concat(ms.filter(m => used(v, m)).map(m => { const t = tallyMotion(v, m.id); return [m.id, m.title, t.att, fmt(t.attS / v.TS * 100, 4), t.by.Y.n, fmt(t.attS ? t.by.Y.s / t.attS * 100 : 0, 4), t.by.N.n, t.by.A.n, t.by.X.n, t.none, t.tot ? (t.pass ? '通過' : '未通過') : '尚未計票']; })));
-  $('#d5').onclick = () => download('選舉結果.csv', [['棟別', '候選人', '得票', '結果']].concat(E.cands.sort((a, z) => a.b < z.b ? -1 : a.b > z.b ? 1 : z.n - a.n).map(x => [x.b, x.l, x.n, E.won.has(x.id) ? '當選' : E.alt?.id === x.id ? '候補' : ''])));
+  $('#d4').onclick = () => download('表決結果.csv', [['議案', '類別', '案由', '出席戶數', '出席持分(%)', '同意戶', '需同意戶數', '同意持分占出席(%)', '反對', '棄權', '無效', '出席未投', '結果']].concat(ms.filter(m => used(v, m)).map(m => { const t = tallyMotion(v, m.id); return [m.id, c.rule === 'g' ? (t.cat === 's' ? '重大事項' : '一般事項') : '', m.title, t.att, fmt(t.attS / v.TS * 100, 4), t.by.Y.n, t.needN, t.headOnly ? '' : fmt(t.attS ? t.by.Y.s / t.attS * 100 : 0, 4), t.by.N.n, t.by.A.n, t.by.X.n, t.none, !t.tot ? '尚未計票' : !t.qok ? '出席未達門檻' : t.pass ? '通過' : '未通過']; })));
+  $('#d5').onclick = () => download('選舉結果.csv', [['棟別', '候選人', '得票', '結果']].concat(E.cands.sort((a, z) => a.b < z.b ? -1 : a.b > z.b ? 1 : z.n - a.n).map(x => [x.b, x.l, x.n, E.won.has(x.id) ? '當選' : E.atl.has(x.id) ? '不分區當選' : E.alts.has(x.id) ? '候補' : ''])));
   $('#x1').onclick = showExchange; $('#x2').onclick = scanExchange;
   const d6 = $('#d6'); if (d6) d6.onclick = async () => { try { const all = await rpc('qj_audit_all'); download('操作紀錄.csv', [['時間', '角色', '站', '裝置', '來源IP', '動作', '對象', '內容']].concat(all.map(a => [new Date(a.at).toLocaleString('zh-TW', {hour12: false}), a.role || '', a.st || '', a.dev || '', a.ip || '', a.a, a.t || '', a.d ? JSON.stringify(a.d) : '']))); } catch (e) { toast(e.message, 'bad'); } };
   $('#lo').onclick = () => { logout(); toast('已登出', 'ok'); };
@@ -620,17 +643,20 @@ function parseRoster(text) {
 function adminView() {
   const v = view(), c = conf(), ms = motionsList();
   const owners = {}; v.units.forEach(u => { const n = normName(NAMES[u.id]); if (n) (owners[n] = owners[n] || []).push(u.id); }); const multi = Object.values(owners).filter(a => a.length > 1);
+  const mrow = (i, t, cat) => `<div class="scanbtn mrow" data-cat="${cat === 's' ? 's' : 'n'}" style="margin-bottom:8px"><b style="align-self:center;min-width:3.6em">議案 ${i}</b><input type="text" class="mt" value="${esc(t || '')}" placeholder="案由">${c.rule === 'g' ? `<select class="mc" style="width:auto;flex:none"><option value="n">一般事項</option><option value="s" ${cat === 's' ? 'selected' : ''}>重大事項</option></select>` : ''}</div>`;
+  const mrows = () => [...document.querySelectorAll('#ml .mrow')].map(r => ({t: r.querySelector('.mt').value.trim(), cat: r.querySelector('.mc')?.value || r.dataset.cat || 'n'})).filter(x => x.t);
   const kg = {}; v.units.forEach(u => { const k = fmt(u.s / (v.TS || 1) * 100, 4); kg[k] = (kg[k] || 0) + 1; }); const rare = Object.values(kg).filter(n => n < 5).length;
   const hbAge = S?.hb ? Math.round((Date.now() - new Date(S.hb)) / 86400000) : null;
   $('#main').innerHTML = `
   <section class="c s2" style="--i:0"><div class="cap"><span>1. 會議設定</span></div>
     <label class="f">會議名稱<input type="text" id="c_t" value="${esc(c.title)}"></label>
-    <label class="f">本次會議適用門檻<select id="c_r"><option value="31" ${c.rule === '31' ? 'selected' : ''}>第31條 一般會議（2/3 出席、3/4 同意）</option><option value="32" ${c.rule === '32' ? 'selected' : ''}>第32條 重新召集會議（3 人並 1/5 出席、過半同意）</option><option value="c" ${c.rule === 'c' ? 'selected' : ''}>依規約自訂</option></select></label>
+    <label class="f">本次會議適用門檻<select id="c_r">${[['g', '本社區規約第7條：重大事項 2/3 出席、出席人數 3/4 同意；一般事項過半出席、出席人數過半同意'], ['g8', '本社區規約第8條 重新召集：3 人並 1/5 出席、出席人數過半同意'], ['31', '條例第31條：2/3 出席、人數及持分 3/4 同意'], ['32', '條例第32條 重新召集：3 人並 1/5 出席、人數及持分過半同意'], ['c', '自訂百分比']].map(([k, l]) => `<option value="${k}" ${c.rule === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <div class="row2" id="c_cu" ${c.rule === 'c' ? '' : 'hidden'}><label class="f">出席人數 %<input type="number" id="c_cp" value="${+c.cp || 0}"></label><label class="f">出席持分 %<input type="number" id="c_cs" value="${+c.cs || 0}"></label><label class="f">同意人數 %<input type="number" id="c_vp" value="${+c.vp || 0}"></label><label class="f">同意持分 %<input type="number" id="c_vs" value="${+c.vs || 0}"></label></div>
-    <label class="f">議案選票<select id="c_m"><option value="named" ${c.mode === 'named' ? 'selected' : ''}>記名：選票印戶別＋QR</option><option value="anon" ${c.mode === 'anon' ? 'selected' : ''}>無記名：選票只印持分＋流水號 QR</option></select></label>
+    <label class="f">議案選票<select id="c_m"><option value="named" ${c.mode === 'named' ? 'selected' : ''}>記名：選票印戶別＋QR</option><option value="anon" ${c.mode === 'anon' ? 'selected' : ''}>無記名：選票只印流水號 QR（門檻要算持分時會加印持分）</option></select></label>
     <div class="row2"><label class="f">出席費：本人<input type="number" id="c_f1" value="${+c.feeSelf || 0}"></label><label class="f">出席費：委託<input type="number" id="c_f2" value="${+c.feeProxy || 0}"></label></div>
     <label class="f">臨時動議預留案數<input type="number" id="c_tn" min="0" max="9" value="${+c.tempN || 0}"></label>
-    <div class="cap"><span>選舉席次（分棟）</span></div><div class="row2">${v.bldgs.map(b => `<label class="f">${esc(b)} 棟<input type="number" min="0" data-seat="${esc(b)}" value="${esc(c.seats?.[b] ?? '')}"></label>`).join('') || '<span class="note">匯入名冊後才會出現棟別</span>'}</div>
+    <div class="cap"><span>選舉席次</span></div><div class="row2">${v.bldgs.map(b => `<label class="f">${esc(b)} 棟<input type="number" min="0" data-seat="${esc(b)}" value="${esc(c.seats?.[b] ?? '')}"></label>`).join('') }<label class="f">不分區<input type="number" min="0" data-seat="不分區" value="${esc(c.seats?.['不分區'] ?? '')}"></label></div>
+    <p class="note">${v.bldgs.length ? '' : '各棟的席次欄位要匯入名冊後才會出現。'}規約第11條：A、B、C 棟各 2 名、不分區 1 名，每棟另有候補 1 名。不分區是各棟名額選完後，從剩下的人裡不分棟取最高票。</p>
     <button class="go" id="c_go">儲存設定</button></section>
 
   <section class="c s2" style="--i:1"><div class="cap"><span>2. 名冊</span><span>目前 ${v.N} 戶・持分合計 ${fmt(v.TS, 4)}</span></div>
@@ -646,9 +672,10 @@ function adminView() {
     <div class="ulist" id="il"></div></section>
 
   <section class="c s2" style="--i:3"><div class="cap"><span>4. 議案</span><span>臨時動議另預留 ${+c.tempN || 0} 案</span></div>
-    <div id="ml">${ms.filter(m => m.kind === 'motion').map((m, i) => `<div class="scanbtn" style="margin-bottom:8px"><b style="align-self:center;min-width:3.6em">議案 ${i + 1}</b><input type="text" class="mt" value="${esc(m.title)}"></div>`).join('')}</div>
+    <div id="ml">${ms.filter(m => m.kind === 'motion').map((m, i) => mrow(i + 1, m.title, m.cat)).join('')}</div>
     <div class="chips"><button class="go ghost" id="madd">＋ 新增議案</button><button class="go" id="mgo">儲存議案</button></div>
-    <p class="note">議案選票要事先印好，儲存後就不要再調整順序；已開始計票的議案不要刪除。</p></section>
+    <p class="note">議案選票要事先印好，儲存後就不要再調整順序；已開始計票的議案不能刪除。</p>
+    ${c.rule === 'g' ? '<p class="note"><b>重大事項</b>是規約第7條第2項第1到5款：規約的訂定或變更、重大修繕或改良、重建、住戶強制遷離或區分所有權強制出讓、約定專用或約定共用。其餘都是一般事項。臨時動議一律以一般事項計算。</p>' : ''}</section>
 
   <section class="c s2" style="--i:4"><div class="cap"><span>5. 候選人（分棟）</span></div>
     <p class="note">每行「棟別, 編號或戶別」，例如「A, 1號 A-5F-2」。建議不要放姓名。</p>
@@ -660,7 +687,7 @@ function adminView() {
     <button class="go ghost" id="p2">議案選票（${c.mode === 'named' ? '記名' : '無記名'}，每頁 4 張）</button>
     <button class="go ghost" id="p3">臨時動議選票</button>
     <p class="note">用電腦的 Chrome 開啟列印，選 A4、邊界「無」或「最小」。</p>
-    ${c.mode === 'anon' && rare ? `<p class="note" style="color:var(--warn)">提醒：有 ${rare} 種持分各自少於 5 戶。無記名選票上印有持分，這些戶的票有可能被對回戶別。</p>` : ''}
+    ${c.mode === 'anon' && needShare() && rare ? `<p class="note" style="color:var(--warn)">提醒：有 ${rare} 種持分各自少於 5 戶。無記名選票上印有持分，這些戶的票有可能被對回戶別。</p>` : ''}
     ${c.mode === 'anon' && S?.serials ? '<p class="note" style="color:var(--warn)">無記名選票已經產生過流水號。再印一次會讓先前印好的選票全部作廢。</p>' : ''}</section>
 
   <section class="c s4" style="--i:6"><div class="cap"><span>7. 系統</span><span>${S?.hb ? `排程心跳：${hbAge === 0 ? '今天' : hbAge + ' 天前'}${hbAge > 2 ? '（請檢查 GitHub Actions）' : ''}` : (S?.hbany ? '只收到未驗證的心跳（請檢查 GitHub 的 HEARTBEAT_KEY）' : '尚未收到排程心跳')}</span></div>
@@ -676,7 +703,7 @@ function adminView() {
   $('#c_r').onchange = () => { $('#c_cu').hidden = val('#c_r') !== 'c'; };
   $('#c_go').onclick = async () => { const seats = {}; m.querySelectorAll('[data-seat]').forEach(x => { if (x.value !== '') seats[x.dataset.seat] = +x.value; });
     const nc = {salt: c.salt || (rid() + rid()), title: val('#c_t').trim() || DEF.title, rule: val('#c_r'), cp: +val('#c_cp'), cs: +val('#c_cs'), vp: +val('#c_vp'), vs: +val('#c_vs'), mode: val('#c_m'), feeSelf: +val('#c_f1'), feeProxy: +val('#c_f2'), tempN: Math.max(0, Math.min(9, +val('#c_tn') || 0)), seats};
-    try { await rpc('qj_conf_save', {p_conf: nc}); await saveMotions([...m.querySelectorAll('.mt')].map(x => x.value.trim()).filter(Boolean), nc.tempN); toast('設定已儲存', 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
+    try { await rpc('qj_conf_save', {p_conf: nc}); await saveMotions(mrows(), nc.tempN); toast('設定已儲存', 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
   const ro = $('#ro'); ro.oninput = () => { const r = parseRoster(ro.value), tot = r.rows.reduce((a, x) => a + x.s, 0); $('#ropv').innerHTML = r.rows.length ? `可匯入 ${r.rows.length} 戶，持分合計 ${fmt(tot, 4)}${Math.abs(tot - 100) < .01 || Math.abs(tot - 1) < .0001 ? ' ✓' : '（不是 100，系統會以合計換算比例，請確認名冊是否完整）'}${r.errs.length ? '<br><b style="color:var(--warn)">' + r.errs.slice(0, 5).map(esc).join('<br>') + '</b>' : ''}` : ''; };
   $('#rogo').onclick = e => { const r = parseRoster(ro.value); if (!r.rows.length) { toast('沒有可匯入的資料', 'bad'); return; } if (r.errs.length) { toast('請先修正格式錯誤的行', 'bad'); return; }
     const gone = v.units.filter(u => !r.rows.find(x => x.id === u.id)).length;
@@ -686,8 +713,8 @@ function adminView() {
       <select data-i="${esc(u.id)}" style="width:auto;min-height:38px;padding:4px 10px"><option value="">未回覆</option><option value="self" ${u.i === 'self' ? 'selected' : ''}>親自出席</option><option value="proxy" ${u.i === 'proxy' ? 'selected' : ''}>委託出席</option><option value="no" ${u.i === 'no' ? 'selected' : ''}>不克出席</option></select></div>`).join('') + (v.units.length > 40 && !q ? '<p class="note">只顯示前 40 戶，請輸入戶別篩選。</p>' : '');
     $('#il').querySelectorAll('[data-i]').forEach(sel => sel.onchange = () => { const id = sel.dataset.i; if (sel.value === 'proxy') preProxy(id); else rpc('qj_intent', {p_unit: id, p_intent: sel.value, p_pre: null}).then(() => sync(true)).catch(e => toast(e.message, 'bad')); }); };
   $('#iq').oninput = drawI; drawI();
-  $('#madd').onclick = () => { const n = $('#ml').children.length + 1; $('#ml').insertAdjacentHTML('beforeend', `<div class="scanbtn" style="margin-bottom:8px"><b style="align-self:center;min-width:3.6em">議案 ${n}</b><input type="text" class="mt" placeholder="案由"></div>`); };
-  $('#mgo').onclick = async () => { try { await saveMotions([...m.querySelectorAll('.mt')].map(x => x.value.trim()).filter(Boolean), c.tempN); toast('議案已儲存', 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
+  $('#madd').onclick = () => { $('#ml').insertAdjacentHTML('beforeend', mrow($('#ml').children.length + 1, '', 'n')); };
+  $('#mgo').onclick = async () => { try { await saveMotions(mrows(), c.tempN); toast('議案已儲存', 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
   $('#cdgo').onclick = async () => { const rows = val('#cd').split(/\r?\n/).map(l => l.split(/,|，|\t/).map(x => x.trim())).filter(x => x[0] && x[1]).map((x, i) => ({id: 'c' + hash(x[0].toUpperCase() + '|' + x.slice(1).join(' ')), b: x[0].toUpperCase(), l: x.slice(1).join(' '), q: i}));
     try { await rpc('qj_cands_save', {p_rows: rows}); toast(`已儲存 ${rows.length} 位候選人`, 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
   $('#p1').onclick = () => printLabels(val('#pb'));
@@ -699,8 +726,8 @@ function adminView() {
   const reset = (w, l) => e => confirm2(e.target, async () => { try { await rpc('qj_reset', {p_what: w}); Q = Q.filter(o => !(w === 'checkins' ? /check/.test(o.fn) : w === 'votes' ? /vote/.test(o.fn) : o.fn === 'qj_tally')); LS.set('queue', Q); toast(l + '已清除', 'ok'); sync(); } catch (er) { toast(er.message, 'bad'); } }, '再按一次清除');
   $('#r1').onclick = reset('checkins', '報到'); $('#r2').onclick = reset('votes', '計票'); $('#r3').onclick = reset('tally', '唱票');
 }
-async function saveMotions(titles, tempN) {
-  const rows = titles.map((t, i) => ({id: 'M' + (i + 1), seq: i + 1, title: t, kind: 'motion'}));
+async function saveMotions(list, tempN) {
+  const rows = list.map((x, i) => ({id: 'M' + (i + 1), seq: i + 1, title: x.t, kind: 'motion', cat: x.cat === 's' ? 's' : 'n'}));
   const old = new Map((S?.motions || []).map(m => [m.id, m]));
   for (let i = 1; i <= tempN; i++) rows.push({id: 'T' + i, seq: i, title: old.get('T' + i)?.title || '', kind: 'temp'});
   await rpc('qj_motions_save', {p_rows: rows});
@@ -741,16 +768,16 @@ async function printBallots(b, kind) {
     if (!online) { toast('產生無記名流水號需要網路', 'bad'); return; }
     try {
       for (const m of ms) {
-        const shares = us.map(u => +fmt(u.s / v.TS * 100, 4)).sort((a, z) => a - z);
+        const shares = needShare() ? us.map(u => +fmt(u.s / v.TS * 100, 4)).sort((a, z) => a - z) : us.map(() => 0);
         const ser = await rpc('qj_serials_make', {p_motion: m.id, p_shares: shares});
-        ser.forEach(([sn, s]) => cards.push(body(m, `<div class="ft"><div>持分<br><b>${fmt(s, 4)}%</b></div>${qrSvg(`QJ-S-${m.id}-${sn}-${s}`)}</div>`)));
+        ser.forEach(([sn, s]) => cards.push(body(m, `<div class="ft">${needShare() ? `<div>持分<br><b>${fmt(s, 4)}%</b></div>` : '<div>無記名選票</div>'}${qrSvg(`QJ-S-${m.id}-${sn}-${s}`)}</div>`)));
       }
     } catch (e) { toast(e.message, 'bad'); return; }
   } else {
     for (const u of us) for (const m of ms) cards.push(body(m, `<div class="ft"><div>戶別<br><b>${esc(u.id)}</b></div>${qrSvg(`QJ-${m.id}-${u.bt}`)}</div>`));
   }
   const pages = []; for (let i = 0; i < cards.length; i += 4) pages.push(`<div class="bals pgb">${cards.slice(i, i + 4).join('')}</div>`);
-  const sumP = c.mode === 'anon' ? `<div class="psum pgb"><h3>無記名選票裝袋對照</h3><p>依持分由小到大排列。裝資料袋時，依資料袋標籤上的持分放入相同持分的選票。</p>${(() => { const g = {}; us.forEach(u => { const s = fmt(u.s / v.TS * 100, 4); g[s] = (g[s] || 0) + 1; }); return '<table>' + Object.keys(g).sort((a, z) => a - z).map(s => `<tr><td>持分 ${s}%</td><td>${g[s]} 戶 × ${ms.length} 案</td></tr>`).join('') + '</table>'; })()}</div>` : '';
+  const sumP = c.mode === 'anon' && needShare() ? `<div class="psum pgb"><h3>無記名選票裝袋對照</h3><p>依持分由小到大排列。裝資料袋時，依資料袋標籤上的持分放入相同持分的選票。</p>${(() => { const g = {}; us.forEach(u => { const s = fmt(u.s / v.TS * 100, 4); g[s] = (g[s] || 0) + 1; }); return '<table>' + Object.keys(g).sort((a, z) => a - z).map(s => `<tr><td>持分 ${s}%</td><td>${g[s]} 戶 × ${ms.length} 案</td></tr>`).join('') + '</table>'; })()}</div>` : '';
   doPrint(sumP + pages.join(''));
 }
 

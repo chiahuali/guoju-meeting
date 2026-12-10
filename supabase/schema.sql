@@ -55,6 +55,7 @@ create table if not exists qj_motions(
   title text default '',
   kind text default 'motion'
 );
+alter table qj_motions add column if not exists cat text default 'n';  -- s 重大事項（規約第7條第2項第1–5款）／n 一般事項
 
 create table if not exists qj_serials(  -- 無記名選票的流水號：只對應議案與持分，不對應戶別
   serial text primary key,
@@ -360,7 +361,7 @@ begin
   nc := jsonb_build_object(
     'salt', coalesce(nullif(old->>'salt', ''), left(regexp_replace(coalesce(p_conf->>'salt', ''), '[^A-Za-z0-9]', '', 'g'), 40)),
     'title', left(coalesce(nullif(trim(p_conf->>'title'), ''), '區分所有權人會議'), 80),
-    'rule', case when p_conf->>'rule' in ('31', '32', 'c') then p_conf->>'rule' else '31' end,
+    'rule', case when p_conf->>'rule' in ('g', 'g8', '31', '32', 'c') then p_conf->>'rule' else 'g' end,   -- g／g8：本社區規約第7條／第8條
     'cp', greatest(0, least(100, qj_num(p_conf, 'cp', 66.67))), 'cs', greatest(0, least(100, qj_num(p_conf, 'cs', 66.67))),
     'vp', greatest(0, least(100, qj_num(p_conf, 'vp', 75))), 'vs', greatest(0, least(100, qj_num(p_conf, 'vs', 75))),
     'mode', case when p_conf->>'mode' in ('named', 'anon') then p_conf->>'mode' else 'named' end,
@@ -454,15 +455,16 @@ begin
   if exists (select 1 from qj_votes v where v.motion_id not in (select e->>'id' from jsonb_array_elements(p_rows) e)) then
     raise exception '已經有票的議案不能刪除';
   end if;
-  select coalesce(jsonb_agg(jsonb_build_object('id', id, 'title', title) order by kind, seq), '[]') into old from qj_motions;
+  select coalesce(jsonb_agg(jsonb_build_object('id', id, 'title', title, 'cat', cat) order by kind, seq), '[]') into old from qj_motions;
   delete from qj_motions where id not in (select e->>'id' from jsonb_array_elements(p_rows) e);
   for x in select * from jsonb_array_elements(p_rows) loop
-    insert into qj_motions(id, seq, title, kind) values (x->>'id', (x->>'seq')::int, left(coalesce(x->>'title', ''), 300), x->>'kind')
-    on conflict (id) do update set seq = excluded.seq, title = excluded.title, kind = excluded.kind;
+    insert into qj_motions(id, seq, title, kind, cat)
+    values (x->>'id', (x->>'seq')::int, left(coalesce(x->>'title', ''), 300), x->>'kind', case when x->>'cat' = 's' and x->>'kind' = 'motion' then 's' else 'n' end)
+    on conflict (id) do update set seq = excluded.seq, title = excluded.title, kind = excluded.kind, cat = excluded.cat;
     n := n + 1;
   end loop;
   perform qj_log(s, null, '修改議案', null, jsonb_build_object('前', old,
-    '後', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'title', title) order by kind, seq), '[]') from qj_motions)));
+    '後', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'title', title, 'cat', cat) order by kind, seq), '[]') from qj_motions)));
   return n;
 end $$;
 
