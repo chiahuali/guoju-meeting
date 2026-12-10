@@ -477,9 +477,12 @@ function voteView() {
   const v = view(), ms = motionsList();
   if (!ms.find(m => m.id === UI.mo)) UI.mo = ms[0]?.id || '';
   const m = ms.find(x => x.id === UI.mo), t = m ? tallyMotion(v, m.id) : null;
+  // 臨時動議：選票是事先印好的（有預留的案數），但畫面上用到才顯示；按「＋ 臨時動議」啟用下一案
+  const shown = ms.filter(x => used(v, x) || x.id === UI.mo), nextT = ms.find(x => x.kind === 'temp' && !used(v, x) && x.id !== UI.mo);
+  const tempAll = ms.filter(x => x.kind === 'temp').length, tempLeft = ms.filter(x => x.kind === 'temp' && !used(v, x) && x.id !== UI.mo).length;
   const recent = m ? [...v.votes.values()].filter(x => x.m === m.id && (x.mine || x.pend)).sort((a, b) => a.at < b.at ? 1 : -1).slice(0, 12) : [];
   $('#main').innerHTML = !ms.length ? `<section class="c s4"><p class="empty">還沒有設定議案。請用管理密碼到「管理」分頁新增議案。</p></section>` : `
-  <section class="c s4" style="--i:0"><div class="chips">${ms.map(x => `<b class="chip ${x.id === UI.mo ? 'on' : ''}" data-m="${esc(x.id)}">${x.kind === 'temp' ? '臨時動議 ' + x.seq : '議案 ' + x.seq}</b>`).join('')}</div>
+  <section class="c s4" style="--i:0"><div class="chips">${shown.map(x => `<b class="chip ${x.id === UI.mo ? 'on' : ''}" data-m="${esc(x.id)}">${x.kind === 'temp' ? '臨時動議 ' + x.seq : '議案 ' + x.seq}</b>`).join('')}${tempAll ? `<b class="chip" id="addt" style="border-style:dashed">＋ 臨時動議<small>還可以加 ${tempLeft} 案</small></b>` : ''}</div>
     <div class="verdict" style="font-size:20px">${esc(m.title || (m.kind === 'temp' ? '（案由未填）' : ''))}${conf().rule === 'g' ? ` <span class="tag ${t.cat === 's' ? 'd' : 'r'}" style="vertical-align:middle">${t.cat === 's' ? '重大事項：3/4 同意' : '一般事項：過半同意'}</span>` : ''}</div>
     ${m.kind === 'temp' ? `<div class="scanbtn"><input type="text" id="tt" placeholder="輸入臨時動議案由" value="${esc(m.title || '')}"><button class="go ghost" id="ttgo">儲存</button></div>` : ''}
     <div class="note">先把選票分成同意、反對、棄權、無效四疊；選好下面的類別，再掃那一疊。</div>
@@ -504,6 +507,8 @@ function voteView() {
   if (!ms.length) return;
   const mm = $('#main');
   mm.querySelectorAll('[data-m]').forEach(x => x.onclick = () => { UI.mo = x.dataset.m; saveUI(); render(); });
+  const addt = $('#addt'); if (addt) addt.onclick = () => { if (!nextT) { toast('預留的臨時動議選票已經用完。要再加，請到「管理 → 1」增加預留案數並加印選票', 'bad'); return; }
+    UI.mo = nextT.id; saveUI(); render(); setTimeout(() => { const i = $('#tt'); if (i) i.focus(); }, 60); toast(`臨時動議 ${nextT.seq}：請輸入案由後按儲存`); };
   mm.querySelectorAll('[data-c]').forEach(x => x.onclick = () => { UI.ch = x.dataset.c; saveUI(); render(); });
   $('#sc').onclick = () => openScan(`${m.kind === 'temp' ? '臨時動議' : '議案'} ${m.seq}：掃「${CH[UI.ch]}」`, voteScan);
   mm.querySelectorAll('[data-del]').forEach(x => x.onclick = () => confirm2(x, () => { enqueue('qj_vote_del', {p_motion: m.id, p_key: x.dataset.del, p_st: ST || '總站'}); }, '確認刪除'));
