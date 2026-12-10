@@ -266,7 +266,8 @@ function voteScan(text) {
   return {ok: true, msg: `${uid || '持分 ' + fmt(s, 4)}：${CH[UI.ch]}`};
 }
 const CH = {Y: '同意', N: '反對', A: '棄權', X: '無效'};
-function logout(msg) { const t = TOK; TOK = ''; ROLE = ''; LS.set('tok', ''); LS.set('role', ''); if (t) rpc('qj_logout', {p_tok: t}).catch(() => {}); if (msg) toast(msg, 'bad'); render(); }
+// 登出：登入憑證和從伺服器抓下來的資料會清掉；還沒上傳的紀錄、本機姓名對照、站別會留著
+function logout(msg) { const t = TOK; TOK = ''; ROLE = ''; S = null; LS.set('tok', ''); LS.set('role', ''); LS.set('snap', null); if (t) rpc('qj_logout', {p_tok: t}).catch(() => {}); if (msg) toast(msg, 'bad'); render(); }
 
 // ═══ 畫面：登入／初次設定 ════════════════════════════
 async function loginView() {
@@ -526,10 +527,10 @@ function reportView() {
   ${ROLE === 'admin' ? `<section class="c s4 hideproj" style="--i:3"><div class="cap"><span>操作紀錄（登入、設定、取消、刪除、清除、匯入、封存）</span><span>最近 ${(S?.audit || []).length} 筆</span></div>
     <div class="tw"><table><tr><th>時間</th><th>站</th><th>裝置</th><th>動作</th><th>對象</th></tr>${(S?.audit || []).slice(0, 30).map(a => `<tr><td>${new Date(a.at).toLocaleString('zh-TW', {hour12: false})}</td><td>${esc(a.st || a.role || '')}</td><td>${esc(a.dev || '')}</td><td>${esc(a.a)}</td><td>${esc(a.t || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">沒有紀錄</td></tr>'}</table></div>
     <button class="go ghost" id="d6"><svg class="i"><use href="#dl"/></svg>下載完整操作紀錄</button></section>` : ''}
-  <section class="c s4 hideproj" style="--i:4"><div class="cap"><span>會後</span><span>本機裝置代碼：${DEV}</span></div>
+  <section class="c s4 hideproj" style="--i:4"><div class="cap"><span>登出</span><span>本機裝置代碼：${DEV}</span></div>
     <p class="note">裝置代碼會顯示在畫面的浮水印上，也會記在操作紀錄裡。發 PIN 給工作人員時，請登記每支手機的代碼。</p>
-    <p class="note">會議結束、報表都下載後，每支工作人員手機都要按這個，清掉留在手機裡的名冊、報到資料和密碼。${Q.length ? `<b style="color:var(--warn)">本機還有 ${Q.length} 筆沒上傳，清除後會遺失。</b>` : ''}</p>
-    <button class="go bad" id="wipe">登出並清除本機資料</button></section>`;
+    <p class="note"><b>登出</b>：換另一組密碼登入時用（例如從報到 PIN 換成管理密碼）。還沒上傳的紀錄和本機姓名對照會留著。<br><b>登出並清除本機資料</b>：會議結束、報表都下載後，每支工作人員手機都要按這個，清掉留在手機裡的名冊和報到資料。${Q.length ? `<b style="color:var(--warn)">本機還有 ${Q.length} 筆沒上傳，清除後會遺失。</b>` : ''}</p>
+    <div class="chips"><button class="go ghost" id="lo">登出</button><button class="go bad" id="wipe">登出並清除本機資料</button></div></section>`;
   const nm = id => NAMES[id] || '';
   $('#cp').onclick = () => copyText(sum);
   $('#d1').onclick = () => download('出席明細.csv', [['棟別', '戶別', '持分(%)', '所有權人', '簽到時間', '報到站', '方式', '委託關係', '代理人', '超過1/5不計', '簽退時間']].concat(v.units.map(u => { const k = v.ck.get(u.id) || {}; return [u.b, u.id, fmt(u.s / v.TS * 100, 4), nm(u.id), tm(k.in_at), k.in_st || '', k.in_at ? (k.proxy ? '委託' : '本人') : '未到', k.proxy_rel || '', PXN[u.id] || k.proxy_label || '', k.excess ? '是' : '', tm(k.out_at)]; })));
@@ -539,6 +540,7 @@ function reportView() {
   $('#d5').onclick = () => download('選舉結果.csv', [['棟別', '候選人', '得票', '結果']].concat(E.cands.sort((a, z) => a.b < z.b ? -1 : a.b > z.b ? 1 : z.n - a.n).map(x => [x.b, x.l, x.n, E.won.has(x.id) ? '當選' : E.alt?.id === x.id ? '候補' : ''])));
   $('#x1').onclick = showExchange; $('#x2').onclick = scanExchange;
   const d6 = $('#d6'); if (d6) d6.onclick = async () => { try { const all = await rpc('qj_audit_all'); download('操作紀錄.csv', [['時間', '角色', '站', '裝置', '來源IP', '動作', '對象', '內容']].concat(all.map(a => [new Date(a.at).toLocaleString('zh-TW', {hour12: false}), a.role || '', a.st || '', a.dev || '', a.ip || '', a.a, a.t || '', a.d ? JSON.stringify(a.d) : '']))); } catch (e) { toast(e.message, 'bad'); } };
+  $('#lo').onclick = () => { logout(); toast('已登出', 'ok'); };
   $('#wipe').onclick = e => confirm2(e.target, () => { try { Object.keys(localStorage).filter(k => k.startsWith('qj.') && k !== 'qj.dev').forEach(k => localStorage.removeItem(k)); } catch (er) {}
     const t0 = TOK; if (t0) rpc('qj_logout', {p_tok: t0}).catch(() => {});
     S = null; Q = []; TOK = ''; ROLE = ''; ST = ''; NAMES = {}; PXN = {}; toast('已登出並清除本機資料', 'ok'); render(); }, Q.length ? '有資料沒上傳！再按一次仍要清除' : '再按一次確認清除');
