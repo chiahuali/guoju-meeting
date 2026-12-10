@@ -1,0 +1,33 @@
+# 每天呼叫一次 Supabase，避免免費專案閒置 7 天被暫停；
+# 同時在 logs/heartbeat.log 加一行並提交，避免 GitHub 停用超過 60 天沒動靜的排程。
+# 金鑰直接讀 config.js（那是公開金鑰），不需要另外設定 Secrets。
+name: heartbeat
+on:
+  schedule:
+    - cron: '17 1 * * *'   # 每天台灣時間 09:17
+  workflow_dispatch:       # 也可以在 Actions 頁面手動按 Run
+permissions:
+  contents: write
+jobs:
+  beat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 呼叫 Supabase
+        run: |
+          URL=$(grep -oP "url:\s*'\K[^']+" config.js)
+          KEY=$(grep -oP "key:\s*'\K[^']+" config.js)
+          if [ -z "$URL" ] || [ -z "$KEY" ]; then echo "config.js 尚未填入 Supabase 網址與金鑰"; exit 1; fi
+          AUTH=(); case "$KEY" in eyJ*) AUTH=(-H "Authorization: Bearer $KEY");; esac
+          curl -fsS -X POST "$URL/rest/v1/rpc/qj_heartbeat" \
+            -H "apikey: $KEY" "${AUTH[@]}" -H "Content-Type: application/json" \
+            -d '{"p_src":"github-action"}'
+      - name: 寫入 log 並提交
+        run: |
+          echo "$(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M') ok" >> logs/heartbeat.log
+          tail -n 400 logs/heartbeat.log > /tmp/hb && mv /tmp/hb logs/heartbeat.log
+          git config user.name "heartbeat-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add logs/heartbeat.log
+          git commit -m "heartbeat $(TZ=Asia/Taipei date +%F)"
+          git push
