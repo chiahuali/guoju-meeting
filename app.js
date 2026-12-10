@@ -804,7 +804,7 @@ function adminView() {
     d.append(sm, body); sec.replaceWith(d);
     d.addEventListener('toggle', () => { UI.ad[i] = d.open ? 1 : 0; saveUI(); });
   });
-  m.insertAdjacentHTML('afterbegin', '<div class="s4 chips hideproj" style="justify-content:flex-end"><button class="go ghost" id="adx" style="min-height:38px">全部展開</button><button class="go ghost" id="adc" style="min-height:38px">全部收合</button></div>');
+  m.insertAdjacentHTML('afterbegin', '<div class="s4 chips hideproj" style="justify-content:flex-start"><button class="go ghost" id="adx" style="min-height:38px">全部展開</button><button class="go ghost" id="adc" style="min-height:38px">全部收合</button></div>');
   const setAll = on => { m.querySelectorAll('details.adm').forEach(d => { d.open = on; }); };
   $('#adx').onclick = () => setAll(true); $('#adc').onclick = () => setAll(false);
   $('#c_r').onchange = () => { $('#c_cu').hidden = val('#c_r') !== 'c'; };
