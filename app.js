@@ -165,7 +165,14 @@ const sheetOpen = () => $('#sheetbg').classList.contains('on');
 function sheet(html, bind) { $('#sheet').innerHTML = html; $('#sheetbg').classList.add('on'); if (bind) bind($('#sheet')); }
 function closeSheet() { $('#sheetbg').classList.remove('on'); render(); }
 $('#sheetbg').addEventListener('click', e => { if (e.target.id === 'sheetbg') closeSheet(); });
-function confirm2(btn, fn, label = '再按一次確認') { if (btn.dataset.arm) { fn(); return; } const o = btn.textContent; btn.dataset.arm = 1; btn.textContent = label; setTimeout(() => { delete btn.dataset.arm; btn.textContent = o; }, 3000); }
+// 需要按兩次的動作：第一次按下後按鈕變色、換字，並跳出提示；8 秒內再按一次才會執行
+function confirm2(btn, fn, label = '再按一次確認') {
+  const off = () => { clearTimeout(btn._t); delete btn.dataset.arm; btn.classList.remove('arm'); if (btn._o != null) btn.textContent = btn._o; };
+  if (btn.dataset.arm) { off(); fn(); return; }
+  btn._o = btn.textContent; btn.dataset.arm = 1; btn.textContent = label; btn.classList.add('arm');
+  toast('還沒完成：請再按一次同一個按鈕確認');
+  btn._t = setTimeout(off, 8000);
+}
 function qrSvg(text) { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag(2, 0).replace(/width="\d+px" height="\d+px"/, ''); }
 function download(name, rows) {
   const csv = '﻿' + rows.map(r => r.map(x => { const s0 = String(x ?? ''), s = typeof x === 'string' && /^[=+\-@\t\r]/.test(s0) ? "'" + s0 : s0; return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(',')).join('\r\n');
