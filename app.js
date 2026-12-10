@@ -58,6 +58,7 @@ async function sync(poll = false) {
       try {
         const r = await rpc(o.fn, o.a);
         if (r === 'closed' || r === -1 || r?.r === 'closed') toast('會議已封存，這筆沒有記錄', 'bad');
+        else if (r === 'noperm' || r === -2 || r?.r === 'noperm') toast('這組密碼沒有這個功能的權限，這筆沒有記錄', 'bad');
         else if (r === 'denied') toast('只能刪除自己這支手機掃的票', 'bad');
         else if (r && typeof r === 'object' && ['dup', 'noin', 'bad', 'excess'].includes(r.r) && o.fn !== 'qj_checkout') note(o, r);
       } catch (e) {
@@ -129,8 +130,8 @@ const counted = (v, id) => { const c = v.ck.get(id); return !!(c && c.in_at && !
 function rules(cat) {
   const c = conf();
   if (c.rule === 'g') return cat === 's'
-    ? {q: {n: 2 / 3, s: 2 / 3, min: 0, lab: '規約第7條 重大事項：2/3 以上出席'}, v: {n: 3 / 4, s: null, gt: false, lab: '出席人數 3/4 以上同意'}}
-    : {q: {n: 1 / 2, s: 1 / 2, min: 0, gt: true, lab: '規約第7條 一般事項：過半數出席'}, v: {n: 1 / 2, s: null, gt: true, lab: '出席人數過半數同意'}};
+    ? {q: {n: 2 / 3, s: 2 / 3, min: 0, lab: '2/3 以上出席（規約第7條）'}, v: {n: 3 / 4, s: null, gt: false, lab: '出席人數 3/4 以上同意'}}
+    : {q: {n: 1 / 2, s: 1 / 2, min: 0, gt: true, lab: '過半數出席（規約第7條）'}, v: {n: 1 / 2, s: null, gt: true, lab: '出席人數過半數同意'}};
   if (c.rule === 'g8') return {q: {n: 1 / 5, s: 1 / 5, min: 3, lab: '規約第8條 重新召集：3 人並 1/5 以上出席'}, v: {n: 1 / 2, s: null, gt: true, lab: '出席人數過半數同意'}};
   if (c.rule === '32') return {q: {n: 1 / 5, s: 1 / 5, min: 3, lab: '條例第32條 重新召集：3 人並 1/5 以上'}, v: {n: 1 / 2, s: 1 / 2, gt: true, lab: '出席人數及持分過半數同意'}};
   if (c.rule === 'c') return {q: {n: c.cp / 100, s: c.cs / 100, min: 0, lab: `自訂：人數 ${c.cp}%、持分 ${c.cs}% 以上`}, v: {n: c.vp / 100, s: c.vs / 100, gt: false, lab: `出席人數 ${c.vp}%、持分 ${c.vs}% 以上同意`}};
@@ -138,7 +139,7 @@ function rules(cat) {
 }
 const needShare = () => !['g', 'g8'].includes(conf().rule);            // 同意門檻要不要算持分
 const catOf = mo => (S?.motions || []).find(m => m.id === mo)?.cat === 's' ? 's' : 'n';
-const mainCat = () => conf().rule === 'g' && (S?.motions || []).some(m => m.cat === 's') ? 's' : 'n';   // 總覽以最嚴的那一類顯示
+const mainCat = () => conf().rule === 'g' && conf().gq !== 'n' ? 's' : 'n';   // 整場的成會門檻：用規約第7條時由會議設定決定（2/3 或過半數）
 const EPS = 1e-9;
 const meets = (x, tot, p, gt) => gt ? x > tot * p + EPS : x >= tot * p - EPS;
 function quorum(v, cat) {
@@ -308,53 +309,53 @@ async function loginView() {
     m.innerHTML = `<section class="c s4"><div class="cap"><span>尚未設定</span></div><div class="verdict">還沒有連到 Supabase</div><p class="note">請依照資料夾裡的 README.md（操作手冊）第一部分：建立 Supabase 專案、執行 supabase/schema.sql，再把網址和金鑰填進 config.js。</p></section>`; return;
   }
   if (ready === null) { try { ready = (await rpc('qj_status')).ready; online = true; } catch (e) { online = false; netbar(); m.innerHTML = `<section class="c s4"><div class="verdict">連不上伺服器</div><p class="note">${esc(e.message)}。請確認網路，或 Supabase 專案是否被暫停。</p><button class="go" id="re">重試</button></section>`; $('#re').onclick = () => { ready = null; render(); }; return; } }
-  const doLogin = async pw => { const r = await rpc('qj_login', {p_pin: pw, p_dev: DEV}); if (r?.r === 'locked') { toast('這個網路輸錯太多次，請 15 分鐘後再試', 'bad'); return false; } if (r?.r !== 'ok') { toast('密碼錯誤', 'bad'); return false; } TOK = r.token; ROLE = r.role; LS.set('tok', TOK); LS.set('role', ROLE); await sync(); return true; };
+  const doLogin = async pw => { const r = await rpc('qj_login', {p_pin: pw, p_dev: DEV}); if (r?.r === 'locked') { toast('這個網路輸錯太多次，請 15 分鐘後再試', 'bad'); return false; } if (r?.r !== 'ok') { toast('密碼錯誤', 'bad'); return false; } TOK = r.token; ROLE = r.role; LS.set('tok', TOK); LS.set('role', ROLE); tab = ''; history.replaceState(null, '', location.pathname + location.search); await sync(); return true; };   // 登入後回到第一個可用的分頁
   if (!ready) {
     m.innerHTML = `<section class="c s2"><div class="cap"><span>第一次使用</span></div><div class="verdict">設定兩組密碼</div>
       <label class="f">管理密碼（10 碼以上，英文加數字，只給你或管委會）<input id="pa" type="password" autocomplete="new-password"></label>
-      <label class="f">報到站 PIN（8 碼以上，英文加數字，給工作人員）<input id="ps" type="text" autocomplete="off"></label>
+      <label class="f">第一組工作人員密碼（8 碼以上，英文加數字；之後可以在管理頁新增更多組、分別設定權限）<input id="ps" type="text" autocomplete="off"></label>
       <button class="go big" id="go">儲存並登入</button><p class="note">設定後要修改，需要輸入目前的管理密碼。</p></section>`;
     $('#go').onclick = async () => { try { const r = await rpc('qj_setup', {p_admin: $('#pa').value, p_staff: $('#ps').value, p_old: null}); ready = true; if (r !== 'ok') { toast('密碼已經有人設定過了', 'bad'); render(); return; } await doLogin($('#pa').value); } catch (e) { toast(e.message, 'bad'); } };
     return;
   }
   m.innerHTML = `<section class="c s2"><div class="cap"><span>${esc(conf().title)}</span></div><div class="verdict">輸入密碼</div>
-    <label class="f">報到站 PIN 或管理密碼<input id="pin" type="password" inputmode="text" autocomplete="current-password"></label>
+    <label class="f">密碼<input id="pin" type="password" inputmode="text" autocomplete="current-password"></label>
     <button class="go big" id="go">登入</button><p class="note">登入後這支裝置會保持登入，不會儲存密碼。</p></section>`;
   const go = async () => { try { await doLogin($('#pin').value); } catch (e) { toast(e.message, 'bad'); } };
   $('#go').onclick = go; $('#pin').onkeydown = e => { if (e.key === 'Enter') go(); };
 }
 
 // ═══ 分頁 ═══════════════════════════════════════════
-const TABS = () => [['board', '總覽'], ['desk', '報到'], ['vote', '計票'], ['elect', '選舉'], ['report', '報表']].concat(ROLE === 'admin' ? [['admin', '管理']] : []);
+// 功能代碼（跟伺服器一致）。管理員全部都能用；其他人看登入的那組密碼勾了哪些
+const PERMS = {desk: '報到與簽退', vote: '議案計票', elect: '選舉唱票', board: '看總覽（出席統計）', report: '看報表（結果與下載）'};
+const can = p => ROLE === 'admin' || (S?.perms || []).includes(p);
+const TABS = () => [['board', '總覽'], ['desk', '報到'], ['vote', '計票'], ['elect', '選舉'], ['report', '報表']].filter(x => can(x[0])).concat(ROLE === 'admin' ? [['admin', '管理']] : []).concat([['me', '本機']]);
 function tabsBar() {
-  const t = TABS(); if (!t.find(x => x[0] === tab)) tab = 'board';
+  const t = TABS(); if (!t.find(x => x[0] === tab)) tab = t[0][0];
   const seg = $('#seg'); seg.innerHTML = '<i class="pill"></i>' + t.map(([k, l]) => `<b data-t="${k}" class="${k === tab ? 'on' : ''}">${l}</b>`).join('');
   $('#tabs').hidden = false;
   const on = seg.querySelector('b.on'), pill = seg.querySelector('.pill');
   requestAnimationFrame(() => { pill.style.width = on.offsetWidth + 'px'; pill.style.transform = `translateX(${on.offsetLeft}px)`; });
   seg.onclick = e => { const b = e.target.closest('b[data-t]'); if (!b) return; tab = b.dataset.t; history.replaceState(null, '', '#' + tab); render(); };
 }
-// 棟站的手機只顯示報到畫面；總站，或按了「顯示全部功能」的，才有全部分頁
-const simple = () => !!ST && ST !== '總站' && !UI.full;
 function render() {
   netbar();
   if (!TOK || !S) { loginView(); return; }
   if (!ST) { stationPick(); return; }
-  if (simple()) { $('#tabs').hidden = true; $('#sub').textContent = '國聚之境社區・' + conf().title + (conf().closed ? '（已封存）' : ''); deskView(); return; }
   tabsBar(); $('#sub').textContent = '國聚之境社區・' + conf().title + (conf().closed ? '（已封存）' : '');
-  ({board: boardView, desk: deskView, vote: voteView, elect: electView, report: reportView, admin: adminView}[tab] || boardView)();
+  ({board: boardView, desk: deskView, vote: voteView, elect: electView, report: reportView, admin: adminView, me: meView}[tab] || meView)();
 }
 function stationPick() {
   const v = view(); $('#tabs').hidden = true;
   $('#main').innerHTML = `<section class="c s2"><div class="cap"><span>這支手機是</span></div><div class="verdict">選擇報到站</div>
     <div class="chips">${v.bldgs.map(b => `<b class="chip" data-s="${esc(b)}">${esc(b)} 棟站</b>`).join('')}<b class="chip" data-s="總站">總站（投影）</b></div>
-    <p class="note">${v.bldgs.length ? '棟站只會顯示報到畫面；總站有全部功能（總覽、計票、選舉、報表）。之後可以再切換。' : '名冊還沒匯入；請用管理密碼登入，到「管理」分頁匯入名冊。先選總站即可。'}</p></section>`;
+    <p class="note">${v.bldgs.length ? '選了棟站，報到畫面會預設只看那一棟。之後可以在「本機」分頁切換。' : '名冊還沒匯入；請用管理密碼登入，到「管理」分頁匯入名冊。先選總站即可。'}</p></section>`;
   $('#main').onclick = e => { const c = e.target.closest('[data-s]'); if (!c) return; ST = c.dataset.s; LS.set('st', ST); if (ST !== '總站') { UI.full = 0; UI.df = 'in'; UI.dq = ''; saveUI(); } $('#main').onclick = null; render(); };
 }
 
 // ── 總覽 ──
 function boardView() {
-  const v = view(), mc = mainCat(), q = quorum(v, mc), c = conf(), r = rules(mc), qn = mc === 's' ? quorum(v, 'n') : null;
+  const v = view(), mc = mainCat(), q = quorum(v, mc), c = conf(), r = rules(mc);
   const gap = x => `尚差 ${x.gapN} 戶${x.okS ? '' : `、持分 ${pct(x.gapS / (v.TS || 1))}`}`;
   const proxyN = [...v.ck.values()].filter(x => x.in_at && x.proxy).length, exN = [...v.ck.values()].filter(x => x.in_at && x.excess).length;
   const outN = [...v.ck.values()].filter(x => x.out_at).length;
@@ -363,9 +364,8 @@ function boardView() {
   const pre = v.units.filter(u => u.i === 'self' || u.i === 'proxy'), preS = pre.reduce((a, u) => a + +u.s, 0);
   const preOk = pre.length >= q.needN && meets(preS, v.TS, r.q.s, r.q.gt);
   $('#main').innerHTML = `
-  <section class="c ${q.ok ? 'acc' : 'dark'} s4" style="--i:0"><div class="cap"><span>${esc(r.q.lab)}</span><span class="hideproj"><button class="go ghost" id="proj" style="min-height:34px;padding:0 14px;background:rgba(255,255,255,.15);color:inherit">投影模式</button></span></div>
-    <div class="verdict">${!v.N ? '尚未匯入名冊' : q.ok ? (qn ? '已達門檻，全部議案都可以表決' : '已達成會門檻，可以開會') : qn?.ok ? '一般事項可以開議' : gap(qn || q)}</div>
-    ${qn && !q.ok ? `<div class="note" style="font-size:15px">${qn.ok ? `重大事項（2/3 以上出席）${gap(q)}` : `以上是一般事項（過半數出席）的差距；重大事項（2/3 以上出席）${gap(q)}`}</div>` : ''}
+  <section class="c ${q.ok ? 'acc' : 'dark'} s4" style="--i:0"><div class="cap"><span>成會門檻：${esc(r.q.lab)}</span><span class="hideproj"><button class="go ghost" id="proj" style="min-height:34px;padding:0 14px;background:rgba(255,255,255,.15);color:inherit">投影模式</button></span></div>
+    <div class="verdict">${!v.N ? '尚未匯入名冊' : q.ok ? '已達成會門檻，可以開會' : gap(q)}</div>
     <div class="note">${q.hit ? `於 ${tm(q.hit)} 達到門檻・` : ''}全社區 ${v.N} 戶・委託出席 ${proxyN} 戶${exN ? `（其中 ${exN} 戶受託超過 1/5，不計入）` : ''}${outN ? `・已簽退 ${outN} 戶` : ''}</div></section>
   <section class="c s2" style="--i:1"><div class="cap"><span>出席戶數</span><span>${q.okN ? '✓ 人數達標' : '未達'}</span></div>
     <div class="num">${q.n}<small>/ ${v.N} 戶</small></div>
@@ -385,7 +385,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.b
 
 // ── 報到 ──
 function deskView() {
-  const v = view(), sm = simple();
+  const v = view(), sm = !!ST && ST !== '總站';   // 棟站：報到畫面只看自己那一棟
   if (!UI.bf && ST && ST !== '總站' && UI.bfSet !== 1) { UI.bf = ST; UI.bfSet = 1; saveUI(); }
   const bf = sm ? ST : UI.bf, pool = v.units.filter(u => !bf || u.b === bf);
   const st = u => { const c = v.ck.get(u.id); return !c?.in_at ? 'no' : (c.out_at ? 'out' : 'in'); };
@@ -408,14 +408,12 @@ function deskView() {
   </section>
   <details class="c s4 hideproj" style="--i:1"><summary style="cursor:pointer;font-weight:600">本機姓名對照（選用，不會上傳）</summary>
     <p class="note">每行「棟別, 戶別, 持分, 所有權人」，跟管理員匯入的名冊同格式。只存在這支手機，方便核對證件。</p>
-    <textarea id="nm" placeholder="A,2F,0.412,王小明"></textarea><button class="go" id="nmgo">存到本機</button></details>
-  ${ST !== '總站' ? `<section class="c s4 hideproj" style="--i:2"><button class="go ghost" id="fullsw">${sm ? '顯示全部功能（總覽、計票、選舉、報表）' : '只顯示報到畫面'}</button>${sm ? '<p class="note">沒有網路要用交換碼，或會後要登出時，請按上面的按鈕到「報表」分頁。</p>' : ''}</section>` : ''}`;
+    <textarea id="nm" placeholder="A,2F,0.412,王小明"></textarea><button class="go" id="nmgo">存到本機</button></details>`;
   const m = $('#main');
   m.querySelectorAll('[data-b]').forEach(x => x.onclick = () => { UI.bf = x.dataset.b; saveUI(); render(); });
   m.querySelectorAll('[data-f]').forEach(x => x.onclick = () => { UI.df = x.dataset.f; saveUI(); render(); });
   m.querySelectorAll('#dm b').forEach(x => x.onclick = () => { UI.dm = x.dataset.m; saveUI(); render(); });
   $('#stc').onclick = () => { ST = ''; LS.set('st', ''); UI.bfSet = 0; saveUI(); render(); };
-  const fsw = $('#fullsw'); if (fsw) fsw.onclick = () => { UI.full = sm ? 1 : 0; if (!UI.full) tab = 'desk'; saveUI(); render(); scrollTo(0, 0); };
   $('#sc').onclick = () => openScan(UI.dm === 'out' ? '掃描簽退' : '掃描報到', deskScan);
   const dq = $('#dq'); dq.oninput = () => { UI.dq = dq.value; saveUI(); clearTimeout(dq._t); dq._t = setTimeout(() => { render(); const n = $('#dq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); };
   dq.onkeydown = e => { if (e.key !== 'Enter') return; const q = dq.value.trim().toLowerCase(); if (!q) return; const pq = parseQR(dq.value); if (pq) { const r = deskScan(dq.value); toast(r.msg, r.ok ? 'ok' : 'bad'); UI.dq = ''; saveUI(); render(); return; }
@@ -463,7 +461,8 @@ function proxySheet(id) {
 // ── 計票 ──
 function motionsList() { const ms = (S?.motions || []).slice(); return ms.sort((a, b) => (a.kind === b.kind ? a.seq - b.seq : a.kind === 'motion' ? -1 : 1)); }
 function tallyMotion(v, mo) {
-  const cat = catOf(mo), q = quorum(v, cat), R = rules(cat).v, g = S?.agg?.[mo] || {}, headOnly = R.s == null;
+  const cat = catOf(mo), qm = quorum(v, mainCat()), q = quorum(v, cat), R = rules(cat).v,   // qm：整場有沒有成會；q：這一類議案要的出席（重大事項要 2/3）
+    g = S?.agg?.[mo] || {}, headOnly = R.s == null;
   const by = {}; for (const k of ['Y', 'N', 'A', 'X']) by[k] = {n: +(g[k]?.n || 0), s: +(g[k]?.s || 0)};
   let tot = +(g.tot || 0), excl = +(g.excl || 0);
   const ok = x => !x.u || counted(v, x.u);   // 記名票：該戶要已報到且未超過委託上限才計入
@@ -471,7 +470,7 @@ function tallyMotion(v, mo) {
   for (const x of v.gone) if (x.m === mo && by[x.c]) { if (ok(x)) { by[x.c].n = Math.max(0, by[x.c].n - 1); by[x.c].s = Math.max(0, by[x.c].s - +x.s); tot = Math.max(0, tot - 1); } else excl = Math.max(0, excl - 1); }
   const okN = q.n > 0 && meets(by.Y.n, q.n, R.n, R.gt), okS = headOnly || (q.s > 0 && meets(by.Y.s, q.s, R.s, R.gt));
   const needN = R.gt ? Math.floor(q.n * R.n + EPS) + 1 : Math.ceil(q.n * R.n - EPS);
-  return {by, okN, okS, qok: q.ok, pass: q.ok && okN && okS, cat, headOnly, qlab: rules(cat).q.lab, needN, att: q.n, attS: q.s, none: Math.max(0, q.n - tot), over: Math.max(0, tot - q.n), tot, excl, R};
+  return {by, okN, okS, qok: qm.ok && q.ok, why: !qm.ok ? '還沒成會' : !q.ok ? '出席未達 2/3，重大事項不能表決' : '', pass: qm.ok && q.ok && okN && okS, cat, headOnly, qlab: rules(cat).q.lab, needN, att: q.n, attS: q.s, none: Math.max(0, q.n - tot), over: Math.max(0, tot - q.n), tot, excl, R};
 }
 const used = (v, m) => m.kind !== 'temp' || !!m.title || [...v.votes.values()].some(x => x.m === m.id) || !!(S?.agg?.[m.id]?.tot || S?.agg?.[m.id]?.excl);
 function voteView() {
@@ -481,7 +480,7 @@ function voteView() {
   const recent = m ? [...v.votes.values()].filter(x => x.m === m.id && (x.mine || x.pend)).sort((a, b) => a.at < b.at ? 1 : -1).slice(0, 12) : [];
   $('#main').innerHTML = !ms.length ? `<section class="c s4"><p class="empty">還沒有設定議案。請用管理密碼到「管理」分頁新增議案。</p></section>` : `
   <section class="c s4" style="--i:0"><div class="chips">${ms.map(x => `<b class="chip ${x.id === UI.mo ? 'on' : ''}" data-m="${esc(x.id)}">${x.kind === 'temp' ? '臨時動議 ' + x.seq : '議案 ' + x.seq}</b>`).join('')}</div>
-    <div class="verdict" style="font-size:20px">${esc(m.title || (m.kind === 'temp' ? '（案由未填）' : ''))}${conf().rule === 'g' ? ` <span class="tag ${t.cat === 's' ? 'd' : 'r'}" style="vertical-align:middle">${t.cat === 's' ? '重大事項' : '一般事項'}</span>` : ''}</div>
+    <div class="verdict" style="font-size:20px">${esc(m.title || (m.kind === 'temp' ? '（案由未填）' : ''))}${conf().rule === 'g' ? ` <span class="tag ${t.cat === 's' ? 'd' : 'r'}" style="vertical-align:middle">${t.cat === 's' ? '重大事項：3/4 同意' : '一般事項：過半同意'}</span>` : ''}</div>
     ${m.kind === 'temp' ? `<div class="scanbtn"><input type="text" id="tt" placeholder="輸入臨時動議案由" value="${esc(m.title || '')}"><button class="go ghost" id="ttgo">儲存</button></div>` : ''}
     <div class="note">先把選票分成同意、反對、棄權、無效四疊；選好下面的類別，再掃那一疊。</div>
     <div class="choice">${['Y', 'N', 'A', 'X'].map(k => `<b class="${k} ${UI.ch === k ? 'on' : ''}" data-c="${k}">${CH[k]}</b>`).join('')}</div>
@@ -489,10 +488,10 @@ function voteView() {
     ${conf().mode === 'named' ? `<div class="scanbtn"><input type="search" id="vq" placeholder="QR 掃不到時：輸入戶別，按 Enter" autocomplete="off"></div>` : ''}
   </section>
   <section class="c ${t.pass ? 'acc' : 'dark'} s2" style="--i:1"><div class="cap"><span>${esc(t.R.lab)}</span><span>目前結果</span></div>
-    <div class="verdict">${!t.qok ? '未達出席門檻' : t.pass ? '通過' : '未通過'}</div>
+    <div class="verdict">${!t.qok ? esc(t.why) : t.pass ? '通過' : '未通過'}</div>
     <div class="gk" style="grid-template-columns:repeat(2,minmax(0,1fr))"><div class="k"><span>同意戶數</span><b>${t.by.Y.n} / ${t.att}</b><small>需 ${t.needN} 戶 ${t.okN ? '✓' : ''}</small></div>
-      ${t.headOnly ? `<div class="k"><span>出席門檻</span><b>${t.qok ? '已達' : '未達'}</b><small>${esc(t.qlab)}</small></div>` : `<div class="k"><span>同意持分（占出席）</span><b>${pct(t.attS ? t.by.Y.s / t.attS : 0)}</b><small>門檻 ${t.R.gt ? '超過' : ''}${pct(t.R.s)} ${t.okS ? '✓' : ''}</small></div>`}</div>
-    <div class="note">出席以「已報到且未超過委託上限」計，共 ${t.att} 戶。${t.headOnly ? '依規約，同意只計出席人數，不計持分。' : ''}${t.qok ? '' : '<b>出席還沒達到這一類議案的門檻，目前不能作成決議。</b>'}</div></section>
+      ${t.headOnly ? `<div class="k"><span>出席</span><b>${t.qok ? '已達門檻' : '未達門檻'}</b><small>${esc(t.qlab)}</small></div>` : `<div class="k"><span>同意持分（占出席）</span><b>${pct(t.attS ? t.by.Y.s / t.attS : 0)}</b><small>門檻 ${t.R.gt ? '超過' : ''}${pct(t.R.s)} ${t.okS ? '✓' : ''}</small></div>`}</div>
+    <div class="note">出席以「已報到且未超過委託上限」計，共 ${t.att} 戶。${t.headOnly ? '依規約，同意只計出席人數，不計持分。' : ''}${t.qok ? '' : `<b>${esc(t.why)}，目前不能作成決議。</b>`}</div></section>
   <section class="c s2" style="--i:2"><div class="cap"><span>開票明細</span><span>已掃 ${t.tot} 張</span></div>
     <div class="tw"><table><tr><th>類別</th><th class="r">張數</th><th class="r">${t.headOnly ? '' : '持分'}</th></tr>
       ${['Y', 'N', 'A', 'X'].map(k => `<tr><td>${CH[k]}</td><td class="r">${t.by[k].n}</td><td class="r">${t.headOnly ? '' : pct(t.by[k].s / (v.TS || 1))}</td></tr>`).join('')}
@@ -561,8 +560,8 @@ function reportView() {
   const v = view(), mc = mainCat(), q = quorum(v, mc), c = conf(), E = electResult(v), ms = motionsList();
   const ins = v.units.filter(u => isIn(v, u.id)), fee = ins.filter(u => v.ck.get(u.id).out_at);
   const feeSum = fee.reduce((a, u) => a + (v.ck.get(u.id).proxy ? +c.feeProxy : +c.feeSelf), 0);
-  const sum = [`國聚之境社區 ${c.title} 出席與表決摘要`, `全社區 ${v.N} 戶；出席 ${q.n} 戶（${pct(q.n / (v.N || 1))}），出席持分 ${pct(q.s / (v.TS || 1))}。${q.ok ? `於 ${tm(q.hit)} 達到出席門檻（${rules(mc).q.lab}）。` : (mc === 's' && quorum(v, 'n').ok ? `一般事項已達出席門檻（於 ${tm(quorum(v, 'n').hit)} 達到過半數）；重大事項未達出席門檻（2/3 以上）。` : `未達出席門檻（${rules(mc).q.lab}）。`)}`]
-    .concat(ms.filter(m => used(v, m)).map(m => { const t = tallyMotion(v, m.id), nm = `${m.kind === 'temp' ? '臨時動議' : '議案'}${m.seq}「${m.title || ''}」${c.rule === 'g' ? (t.cat === 's' ? '（重大事項）' : '（一般事項）') : ''}`; return !t.tot ? `${nm}：尚未計票。` : `${nm}：出席 ${t.att} 戶，同意 ${t.by.Y.n} 戶${t.headOnly ? `（需 ${t.needN} 戶）` : `（占出席持分 ${pct(t.attS ? t.by.Y.s / t.attS : 0)}）`}、反對 ${t.by.N.n}、棄權 ${t.by.A.n}、無效 ${t.by.X.n}，${!t.qok ? '出席未達門檻，未能決議' : t.pass ? '通過' : '未通過'}。`; }))
+  const sum = [`國聚之境社區 ${c.title} 出席與表決摘要`, `全社區 ${v.N} 戶；出席 ${q.n} 戶（${pct(q.n / (v.N || 1))}），出席持分 ${pct(q.s / (v.TS || 1))}。${q.ok ? `於 ${tm(q.hit)} 達到成會門檻（${rules(mc).q.lab}）。` : `未達成會門檻（${rules(mc).q.lab}）。`}`]
+    .concat(ms.filter(m => used(v, m)).map(m => { const t = tallyMotion(v, m.id), nm = `${m.kind === 'temp' ? '臨時動議' : '議案'}${m.seq}「${m.title || ''}」${c.rule === 'g' ? (t.cat === 's' ? '（重大事項）' : '（一般事項）') : ''}`; return !t.tot ? `${nm}：尚未計票。` : `${nm}：出席 ${t.att} 戶，同意 ${t.by.Y.n} 戶${t.headOnly ? `（需 ${t.needN} 戶）` : `（占出席持分 ${pct(t.attS ? t.by.Y.s / t.attS : 0)}）`}、反對 ${t.by.N.n}、棄權 ${t.by.A.n}、無效 ${t.by.X.n}，${!t.qok ? t.why + '，未能決議' : t.pass ? '通過' : '未通過'}。`; }))
     .concat(Object.keys(E.byB).length ? [`管理委員選舉當選：${Object.keys(E.byB).map(b => b + '棟 ' + (E.byB[b].filter(x => E.won.has(x.id)).map(x => x.l + '（' + x.n + '票）').join('、') || '無')).join('；')}；不分區 ${E.atlList.map(x => x.l + '（' + x.n + '票）').join('、') || '無'}；候補：${E.altList.map(x => x.b + '棟 ' + x.l + '（' + x.n + '票）').join('、') || '無'}。`] : []).join('\n');
   $('#main').innerHTML = `
   <section class="c s2" style="--i:0"><div class="cap"><span>會議摘要</span></div><div class="note" style="white-space:pre-wrap;color:var(--ink)">${esc(sum)}</div><button class="go" id="cp">複製摘要</button></section>
@@ -573,25 +572,34 @@ function reportView() {
     <button class="go ghost" id="d4"><svg class="i"><use href="#dl"/></svg>表決結果</button>
     <button class="go ghost" id="d5"><svg class="i"><use href="#dl"/></svg>選舉結果</button>
     <p class="note">出席費：簽到＋簽退都完成者，本人 ${+c.feeSelf || 0} 元、委託 ${+c.feeProxy || 0} 元。姓名只會出現在有匯入本機姓名的手機上。</p></section>
-  <section class="c s4 hideproj" style="--i:2"><div class="cap"><span>沒有網路時：交換碼</span><span>本機待上傳 ${Q.filter(o => o.fn !== 'qj_tally').length} 筆</span></div>
-    <p class="note">分站手機按「顯示交換碼」，總站手機按「掃描交換碼」，就能把報到和計票紀錄合併到總站。之後任何一台有網路，都會自動上傳，重複的會被系統擋下。（唱票不在交換範圍，請在總站唱票。）</p>
-    <div class="chips"><button class="go ghost" id="x1">顯示交換碼</button><button class="go ghost" id="x2">掃描交換碼</button></div></section>
   ${ROLE === 'admin' ? `<section class="c s4 hideproj" style="--i:3"><div class="cap"><span>操作紀錄（登入、設定、取消、刪除、清除、匯入、封存）</span><span>最近 ${(S?.audit || []).length} 筆</span></div>
     <div class="tw"><table><tr><th>時間</th><th>站</th><th>裝置</th><th>動作</th><th>對象</th></tr>${(S?.audit || []).slice(0, 30).map(a => `<tr><td>${new Date(a.at).toLocaleString('zh-TW', {hour12: false})}</td><td>${esc(a.st || a.role || '')}</td><td>${esc(a.dev || '')}</td><td>${esc(a.a)}</td><td>${esc(a.t || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">沒有紀錄</td></tr>'}</table></div>
-    <button class="go ghost" id="d6"><svg class="i"><use href="#dl"/></svg>下載完整操作紀錄</button></section>` : ''}
-  <section class="c s4 hideproj" style="--i:4"><div class="cap"><span>登出</span><span>本機裝置代碼：${DEV}</span></div>
-    <p class="note">裝置代碼會顯示在畫面的浮水印上，也會記在操作紀錄裡。發 PIN 給工作人員時，請登記每支手機的代碼。</p>
-    <p class="note"><b>登出</b>：換另一組密碼登入時用（例如從報到 PIN 換成管理密碼）。還沒上傳的紀錄和本機姓名對照會留著。<br><b>登出並清除本機資料</b>：會議結束、報表都下載後，每支工作人員手機都要按這個，清掉留在手機裡的名冊和報到資料。${Q.length ? `<b style="color:var(--warn)">本機還有 ${Q.length} 筆沒上傳，清除後會遺失。</b>` : ''}</p>
-    <div class="chips"><button class="go ghost" id="lo">登出</button><button class="go bad" id="wipe">登出並清除本機資料</button></div></section>`;
+    <button class="go ghost" id="d6"><svg class="i"><use href="#dl"/></svg>下載完整操作紀錄</button></section>` : ''}`;
   const nm = id => NAMES[id] || '';
   $('#cp').onclick = () => copyText(sum);
   $('#d1').onclick = () => download('出席明細.csv', [['棟別', '戶別', '持分(%)', '所有權人', '簽到時間', '報到站', '方式', '委託關係', '代理人', '超過1/5不計', '簽退時間']].concat(v.units.map(u => { const k = v.ck.get(u.id) || {}; return [u.b, u.id, fmt(u.s / v.TS * 100, 4), nm(u.id), tm(k.in_at), k.in_st || '', k.in_at ? (k.proxy ? '委託' : '本人') : '未到', k.proxy_rel || '', PXN[u.id] || k.proxy_label || '', k.excess ? '是' : '', tm(k.out_at)]; })));
   $('#d2').onclick = () => download('出席費名單.csv', [['棟別', '戶別', '所有權人', '方式', '代理人', '簽到', '簽退', '金額']].concat(fee.map(u => { const k = v.ck.get(u.id); return [u.b, u.id, nm(u.id), k.proxy ? '委託' : '本人', PXN[u.id] || k.proxy_label || '', tm(k.in_at), tm(k.out_at), k.proxy ? c.feeProxy : c.feeSelf]; })).concat([['', '', '', '', '', '', '合計', feeSum]]));
   $('#d3').onclick = () => download('未到名單.csv', [['棟別', '戶別', '所有權人', '持分(%)', '意願調查']].concat(v.units.filter(u => !isIn(v, u.id)).map(u => [u.b, u.id, nm(u.id), fmt(u.s / v.TS * 100, 4), {self: '親自', proxy: '委託', no: '不克'}[u.i] || '未回'])));
-  $('#d4').onclick = () => download('表決結果.csv', [['議案', '類別', '案由', '出席戶數', '出席持分(%)', '同意戶', '需同意戶數', '同意持分占出席(%)', '反對', '棄權', '無效', '出席未投', '結果']].concat(ms.filter(m => used(v, m)).map(m => { const t = tallyMotion(v, m.id); return [m.id, c.rule === 'g' ? (t.cat === 's' ? '重大事項' : '一般事項') : '', m.title, t.att, fmt(t.attS / v.TS * 100, 4), t.by.Y.n, t.needN, t.headOnly ? '' : fmt(t.attS ? t.by.Y.s / t.attS * 100 : 0, 4), t.by.N.n, t.by.A.n, t.by.X.n, t.none, !t.tot ? '尚未計票' : !t.qok ? '出席未達門檻' : t.pass ? '通過' : '未通過']; })));
+  $('#d4').onclick = () => download('表決結果.csv', [['議案', '類別', '案由', '出席戶數', '出席持分(%)', '同意戶', '需同意戶數', '同意持分占出席(%)', '反對', '棄權', '無效', '出席未投', '結果']].concat(ms.filter(m => used(v, m)).map(m => { const t = tallyMotion(v, m.id); return [m.id, c.rule === 'g' ? (t.cat === 's' ? '重大事項' : '一般事項') : '', m.title, t.att, fmt(t.attS / v.TS * 100, 4), t.by.Y.n, t.needN, t.headOnly ? '' : fmt(t.attS ? t.by.Y.s / t.attS * 100 : 0, 4), t.by.N.n, t.by.A.n, t.by.X.n, t.none, !t.tot ? '尚未計票' : !t.qok ? t.why : t.pass ? '通過' : '未通過']; })));
   $('#d5').onclick = () => download('選舉結果.csv', [['棟別', '候選人', '得票', '結果']].concat(E.cands.sort((a, z) => a.b < z.b ? -1 : a.b > z.b ? 1 : z.n - a.n).map(x => [x.b, x.l, x.n, E.won.has(x.id) ? '當選' : E.atl.has(x.id) ? '不分區當選' : E.alts.has(x.id) ? '候補' : ''])));
   $('#x1').onclick = showExchange; $('#x2').onclick = scanExchange;
   const d6 = $('#d6'); if (d6) d6.onclick = async () => { try { const all = await rpc('qj_audit_all'); download('操作紀錄.csv', [['時間', '角色', '站', '裝置', '來源IP', '動作', '對象', '內容']].concat(all.map(a => [new Date(a.at).toLocaleString('zh-TW', {hour12: false}), a.role || '', a.st || '', a.dev || '', a.ip || '', a.a, a.t || '', a.d ? JSON.stringify(a.d) : '']))); } catch (e) { toast(e.message, 'bad'); } };
+}
+// ── 本機 ──（每個登入的人都有：登入身分、交換碼、登出）
+function meView() {
+  $('#main').innerHTML = `
+  <section class="c s4" style="--i:0"><div class="cap"><span>這支裝置</span><span>裝置代碼：${DEV}</span></div>
+    <div style="font-size:15px">登入身分：<b>${esc(ROLE === 'admin' ? '管理員' : (S?.label || '工作人員'))}</b>・站別：<b>${esc(ST === '總站' ? '總站' : ST + ' 棟站')}</b></div>
+    <div class="note">可以用的功能：${ROLE === 'admin' ? '全部' : ((S?.perms || []).map(k => PERMS[k]).filter(Boolean).join('、') || '沒有')}</div>
+    <div class="chips"><button class="go ghost" id="stc2">切換站別</button></div></section>
+  <section class="c s4 hideproj" style="--i:1"><div class="cap"><span>沒有網路時：交換碼</span><span>本機待上傳 ${Q.filter(o => o.fn !== 'qj_tally').length} 筆</span></div>
+    <p class="note">分站手機按「顯示交換碼」，總站手機按「掃描交換碼」，就能把報到和計票紀錄合併到總站。之後任何一台有網路，都會自動上傳，重複的會被系統擋下。（唱票不在交換範圍，請在總站唱票。）</p>
+    <div class="chips"><button class="go ghost" id="x1">顯示交換碼</button><button class="go ghost" id="x2">掃描交換碼</button></div></section>
+  <section class="c s4 hideproj" style="--i:2"><div class="cap"><span>登出</span><span>本機裝置代碼：${DEV}</span></div>
+    <p class="note">裝置代碼會顯示在畫面的浮水印上，也會記在操作紀錄裡。發 PIN 給工作人員時，請登記每支手機的代碼。</p>
+    <p class="note"><b>登出</b>：換另一組密碼登入時用（例如從報到 PIN 換成管理密碼）。還沒上傳的紀錄和本機姓名對照會留著。<br><b>登出並清除本機資料</b>：會議結束、報表都下載後，每支工作人員手機都要按這個，清掉留在手機裡的名冊和報到資料。${Q.length ? `<b style="color:var(--warn)">本機還有 ${Q.length} 筆沒上傳，清除後會遺失。</b>` : ''}</p>
+    <div class="chips"><button class="go ghost" id="lo">登出</button><button class="go bad" id="wipe">登出並清除本機資料</button></div></section>`;
+  $('#stc2').onclick = () => { ST = ''; LS.set('st', ''); UI.bfSet = 0; saveUI(); render(); };
   $('#lo').onclick = () => { logout(); toast('已登出', 'ok'); };
   $('#wipe').onclick = e => confirm2(e.target, () => { try { Object.keys(localStorage).filter(k => k.startsWith('qj.') && k !== 'qj.dev').forEach(k => localStorage.removeItem(k)); } catch (er) {}
     const t0 = TOK; if (t0) rpc('qj_logout', {p_tok: t0}).catch(() => {});
@@ -672,14 +680,16 @@ function parseRoster(text) {
 function adminView() {
   const v = view(), c = conf(), ms = motionsList();
   const owners = {}; v.units.forEach(u => { const n = normName(NAMES[u.id]); if (n) (owners[n] = owners[n] || []).push(u.id); }); const multi = Object.values(owners).filter(a => a.length > 1);
-  const mrow = (i, t, cat) => `<div class="scanbtn mrow" data-cat="${cat === 's' ? 's' : 'n'}" style="margin-bottom:8px"><b style="align-self:center;min-width:3.6em">議案 ${i}</b><input type="text" class="mt" value="${esc(t || '')}" placeholder="案由">${c.rule === 'g' ? `<select class="mc" style="width:auto;flex:none"><option value="n">一般事項</option><option value="s" ${cat === 's' ? 'selected' : ''}>重大事項</option></select>` : ''}</div>`;
+  const rsel = c.rule === 'g' ? 'g:' + (c.gq === 'n' ? 'n' : 's') : c.rule;
+  const mrow = (i, t, cat) => `<div class="scanbtn mrow" data-cat="${cat === 's' ? 's' : 'n'}" style="margin-bottom:8px"><b style="align-self:center;min-width:3.6em">議案 ${i}</b><input type="text" class="mt" value="${esc(t || '')}" placeholder="案由">${c.rule === 'g' ? `<select class="mc" style="width:auto;flex:none"><option value="n">一般事項：出席人數過半數同意</option><option value="s" ${cat === 's' ? 'selected' : ''}>重大事項：出席人數 3/4 以上同意</option></select>` : ''}</div>`;
   const mrows = () => [...document.querySelectorAll('#ml .mrow')].map(r => ({t: r.querySelector('.mt').value.trim(), cat: r.querySelector('.mc')?.value || r.dataset.cat || 'n'})).filter(x => x.t);
   const kg = {}; v.units.forEach(u => { const k = fmt(u.s / (v.TS || 1) * 100, 4); kg[k] = (kg[k] || 0) + 1; }); const rare = Object.values(kg).filter(n => n < 5).length;
   const hbAge = S?.hb ? Math.round((Date.now() - new Date(S.hb)) / 86400000) : null;
   $('#main').innerHTML = `
   <section class="c s2" style="--i:0"><div class="cap"><span>1. 會議設定</span></div>
     <label class="f">會議名稱<input type="text" id="c_t" value="${esc(c.title)}"></label>
-    <label class="f">本次會議適用門檻<select id="c_r">${[['g', '本社區規約第7條：重大事項 2/3 出席、出席人數 3/4 同意；一般事項過半出席、出席人數過半同意'], ['g8', '本社區規約第8條 重新召集：3 人並 1/5 出席、出席人數過半同意'], ['31', '條例第31條：2/3 出席、人數及持分 3/4 同意'], ['32', '條例第32條 重新召集：3 人並 1/5 出席、人數及持分過半同意'], ['c', '自訂百分比']].map(([k, l]) => `<option value="${k}" ${c.rule === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="f">成會門檻（整場會議固定）<select id="c_r">${[['g:s', '出席 2/3 以上（議程裡有重大事項時選這個）'], ['g:n', '出席過半數（議程都是一般事項）'], ['g8', '重新召集的會議：出席 3 人並 1/5 以上'], ['31', '條例第31條：出席 2/3；同意要人數及持分都 3/4'], ['32', '條例第32條 重新召集：出席 3 人並 1/5；同意要人數及持分都過半'], ['c', '自訂百分比']].map(([k, l]) => `<option value="${k}" ${rsel === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <p class="note">人數和持分都要達到才算成會。每個議案要多少人同意，在「4. 議案」裡各自設定。</p>
     <div class="row2" id="c_cu" ${c.rule === 'c' ? '' : 'hidden'}><label class="f">出席人數 %<input type="number" id="c_cp" value="${+c.cp || 0}"></label><label class="f">出席持分 %<input type="number" id="c_cs" value="${+c.cs || 0}"></label><label class="f">同意人數 %<input type="number" id="c_vp" value="${+c.vp || 0}"></label><label class="f">同意持分 %<input type="number" id="c_vs" value="${+c.vs || 0}"></label></div>
     <label class="f">議案選票<select id="c_m"><option value="named" ${c.mode === 'named' ? 'selected' : ''}>記名：選票印戶別＋QR</option><option value="anon" ${c.mode === 'anon' ? 'selected' : ''}>${needShare() ? '無記名：選票印持分＋流水號 QR' : '無記名：選票只印流水號 QR'}</option></select></label>
     <div class="row2"><label class="f">出席費：本人<input type="number" id="c_f1" value="${+c.feeSelf || 0}"></label><label class="f">出席費：委託<input type="number" id="c_f2" value="${+c.feeProxy || 0}"></label></div>
@@ -705,7 +715,7 @@ function adminView() {
     <div id="ml">${ms.filter(m => m.kind === 'motion').map((m, i) => mrow(i + 1, m.title, m.cat)).join('')}</div>
     <div class="chips"><button class="go ghost" id="madd">＋ 新增議案</button><button class="go" id="mgo">儲存議案</button></div>
     <p class="note">議案選票要事先印好，儲存後就不要再調整順序；已開始計票的議案不能刪除。</p>
-    ${c.rule === 'g' ? '<p class="note"><b>重大事項</b>是規約第7條第2項第1到5款：規約的訂定或變更、重大修繕或改良、重建、住戶強制遷離或區分所有權強制出讓、約定專用或約定共用。其餘都是一般事項。臨時動議一律以一般事項計算。</p>' : ''}</section>
+    ${c.rule === 'g' ? '<p class="note"><b>重大事項</b>是規約第7條第2項第1到5款：規約的訂定或變更、重大修繕或改良、重建、住戶強制遷離或區分所有權強制出讓、約定專用或約定共用。其餘都是一般事項。臨時動議一律以一般事項計算。<br>重大事項要出席 2/3 以上才能表決，所以議程裡有重大事項時，成會門檻請選「出席 2/3 以上」。</p>' : ''}</section>
 
   <section class="c s2" style="--i:4"><div class="cap"><span>5. 候選人（分棟）</span></div>
     <p class="note">每行「棟別, 編號或戶別」，例如「A, 1號 A-5F-2」。建議不要放姓名。</p>
@@ -720,11 +730,16 @@ function adminView() {
     ${c.mode === 'anon' && needShare() && rare ? `<p class="note" style="color:var(--warn)">提醒：有 ${rare} 種持分各自少於 5 戶。無記名選票上印有持分，這些戶的票有可能被對回戶別。</p>` : ''}
     ${c.mode === 'anon' && S?.serials ? '<p class="note" style="color:var(--warn)">無記名選票已經產生過流水號。再印一次會讓先前印好的選票全部作廢。</p>' : ''}</section>
 
-  <section class="c s4" style="--i:6"><div class="cap"><span>7. 系統</span><span>${S?.hb ? `排程心跳：${hbAge === 0 ? '今天' : hbAge + ' 天前'}${hbAge > 2 ? '（請檢查 GitHub Actions）' : ''}` : (S?.hbany ? '只收到未驗證的心跳（請檢查 GitHub 的 HEARTBEAT_KEY）' : '尚未收到排程心跳')}</span></div>
-    <div class="row2"><label class="f">新管理密碼（10 碼以上，英文加數字）<input type="password" id="na" autocomplete="new-password"></label><label class="f">新報到 PIN（8 碼以上，英文加數字）<input type="text" id="ns" autocomplete="off"></label></div>
+  <section class="c s2" style="--i:6"><div class="cap"><span>7. 工作人員的密碼與權限</span><span id="acn"></span></div>
+    <p class="note">可以設很多組密碼，每一組決定登入後能用哪些功能。沒勾的功能，用那組密碼登入的人看不到分頁，伺服器也會拒絕。管理密碼在下面的「8. 系統」更換。</p>
+    <div class="ulist" id="acl"><p class="empty">讀取中…</p></div>
+    <div class="chips"><button class="go" id="acadd">＋ 新增一組密碼</button></div></section>
+
+  <section class="c s4" style="--i:7"><div class="cap"><span>8. 系統</span><span>${S?.hb ? `排程心跳：${hbAge === 0 ? '今天' : hbAge + ' 天前'}${hbAge > 2 ? '（請檢查 GitHub Actions）' : ''}` : (S?.hbany ? '只收到未驗證的心跳（請檢查 GitHub 的 HEARTBEAT_KEY）' : '尚未收到排程心跳')}</span></div>
+    <label class="f">新管理密碼（10 碼以上，英文加數字）<input type="password" id="na" autocomplete="new-password"></label>
     <label class="f">目前的管理密碼<input type="password" id="oa" autocomplete="current-password"></label>
-    <div class="chips"><button class="go ghost" id="pw">變更密碼</button></div>
-    <p class="note">變更後，所有裝置（包含這一台以外的管理裝置）都要用新密碼重新登入。</p>
+    <div class="chips"><button class="go ghost" id="pw">變更管理密碼</button></div>
+    <p class="note">變更後，用管理密碼登入的其他裝置都要用新密碼重新登入。工作人員的密碼不受影響，要換請到上面的「7」。</p>
     <div class="chips"><button class="go ${c.closed ? 'ghost' : 'bad'}" id="cl">${c.closed ? '解除封存' : '封存會議（會議結束後按）'}</button></div>
     <p class="note">封存後不能再報到、計票、唱票或修改資料。封存時會產生一組資料指紋，可以抄進會議紀錄，日後用來證明資料沒被改過。</p>
     <div class="chips"><button class="go bad" id="r1">清除全部報到</button><button class="go bad" id="r2">清除全部計票</button><button class="go bad" id="r3">清除唱票</button></div>
@@ -745,7 +760,7 @@ function adminView() {
   $('#adx').onclick = () => setAll(true); $('#adc').onclick = () => setAll(false);
   $('#c_r').onchange = () => { $('#c_cu').hidden = val('#c_r') !== 'c'; };
   $('#c_go').onclick = async () => { const seats = {}; m.querySelectorAll('[data-seat]').forEach(x => { if (x.value !== '') seats[x.dataset.seat] = +x.value; });
-    const nc = {salt: c.salt || (rid() + rid()), title: val('#c_t').trim() || DEF.title, rule: val('#c_r'), cp: +val('#c_cp'), cs: +val('#c_cs'), vp: +val('#c_vp'), vs: +val('#c_vs'), mode: val('#c_m'), feeSelf: +val('#c_f1'), feeProxy: +val('#c_f2'), tempN: Math.max(0, Math.min(20, +val('#c_tn') || 0)), seats};
+    const nc = {salt: c.salt || (rid() + rid()), title: val('#c_t').trim() || DEF.title, rule: val('#c_r').split(':')[0], gq: val('#c_r').split(':')[1] || 's', cp: +val('#c_cp'), cs: +val('#c_cs'), vp: +val('#c_vp'), vs: +val('#c_vs'), mode: val('#c_m'), feeSelf: +val('#c_f1'), feeProxy: +val('#c_f2'), tempN: Math.max(0, Math.min(20, +val('#c_tn') || 0)), seats};
     try { await rpc('qj_conf_save', {p_conf: nc}); await saveMotions(mrows(), nc.tempN); toast('設定已儲存', 'ok'); sync(true); } catch (e) { toast(e.message, 'bad'); } };
   const ro = $('#ro'); ro.oninput = () => { const r = parseRoster(ro.value), tot = r.rows.reduce((a, x) => a + x.s, 0); $('#ropv').innerHTML = r.rows.length ? `可匯入 ${r.rows.length} 戶，持分合計 ${fmt(tot, 4)}${Math.abs(tot - 100) < .01 || Math.abs(tot - 1) < .0001 ? ' ✓' : '（不是 100，系統會以合計換算比例，請確認名冊是否完整）'}${r.errs.length ? '<br><b style="color:var(--warn)">' + r.errs.slice(0, 5).map(esc).join('<br>') + '</b>' : ''}` : ''; };
   $('#rogo').onclick = e => { const r = parseRoster(ro.value); if (!r.rows.length) { toast('沒有可匯入的資料', 'bad'); return; } if (r.errs.length) { toast('請先修正格式錯誤的行', 'bad'); return; }
@@ -772,7 +787,12 @@ function adminView() {
   const pb2 = k => e => (c.mode === 'anon' && S?.serials ? confirm2(e.target, () => printBallots(val('#pb'), k), '會作廢先前印的選票，再按一次') : printBallots(val('#pb'), k));
   $('#p2').onclick = pb2('motion');
   $('#p3').onclick = pb2('temp');
-  $('#pw').onclick = async () => { try { const na = val('#na'), rr = await rpc('qj_setup', {p_admin: na, p_staff: val('#ns'), p_old: val('#oa')}); if (rr !== 'ok') { toast(rr === 'locked' ? '輸錯太多次，請稍後再試' : '目前的管理密碼不正確', 'bad'); return; } const r = await rpc('qj_login', {p_pin: na, p_dev: DEV}); if (r?.r === 'ok') { TOK = r.token; ROLE = r.role; LS.set('tok', TOK); LS.set('role', ROLE); } toast('密碼已變更；所有裝置都要用新密碼重新登入', 'ok'); sync(); } catch (e) { toast(e.message, 'bad'); } };
+  const drawAc = async () => { let list; try { list = await rpc('qj_accounts_list'); } catch (e) { if ($('#acl')) $('#acl').innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
+    if (!$('#acl') || !Array.isArray(list)) return; $('#acn').textContent = `共 ${list.length} 組`;
+    $('#acl').innerHTML = list.map(a => `<div class="urow" style="cursor:default"><span class="u" style="font-size:16px;min-width:6.5em">${esc(a.label)}</span><span class="w"><span style="display:flex;flex-wrap:wrap;gap:4px">${(a.perms || []).map(k => `<span class="tag ok">${esc(PERMS[k] || k)}</span>`).join('') || '<span class="tag r">沒有勾任何功能</span>'}</span><small>${a.disabled ? '已停用' : `目前 ${+a.on || 0} 支裝置登入中`}</small></span><button class="go ghost" style="min-height:38px" data-ae="${+a.id}">修改</button></div>`).join('') || '<p class="empty">還沒有任何一組，工作人員目前無法登入</p>';
+    $('#acl').querySelectorAll('[data-ae]').forEach(x => x.onclick = () => acctSheet(list.find(a => String(a.id) === x.dataset.ae), drawAc)); };
+  drawAc(); $('#acadd').onclick = () => acctSheet(null, drawAc);
+  $('#pw').onclick = async () => { try { const na = val('#na'), rr = await rpc('qj_setup', {p_admin: na, p_staff: null, p_old: val('#oa')}); if (rr !== 'ok') { toast(rr === 'locked' ? '輸錯太多次，請稍後再試' : '目前的管理密碼不正確', 'bad'); return; } const r = await rpc('qj_login', {p_pin: na, p_dev: DEV}); if (r?.r === 'ok') { TOK = r.token; ROLE = r.role; LS.set('tok', TOK); LS.set('role', ROLE); } toast('管理密碼已變更', 'ok'); sync(); } catch (e) { toast(e.message, 'bad'); } };
   $('#cl').onclick = e => confirm2(e.target, async () => { try { const was = !!c.closed, d = await rpc('qj_close', {p_closed: !was}); await sync(); sheet(`<h3>${was ? '已解除封存' : '會議已封存'}</h3><div>報到 ${+d['報到'] || 0} 戶・選票 ${+d['票'] || 0} 張・唱票 ${+d['唱票'] || 0} 票</div><div class="note" style="word-break:break-all;color:var(--ink)">資料指紋（SHA-256）：<br>${esc(d.sha256)}</div><div class="note">這組指紋也記在操作紀錄裡。</div><button class="go ghost" id="ax">關閉</button>`, s => { s.querySelector('#ax').onclick = closeSheet; }); } catch (er) { toast(er.message, 'bad'); } }, c.closed ? '再按一次解除封存' : '再按一次封存');
   const reset = (w, l) => e => confirm2(e.target, async () => { try { await rpc('qj_reset', {p_what: w}); Q = Q.filter(o => !(w === 'checkins' ? /check/.test(o.fn) : w === 'votes' ? /vote/.test(o.fn) : o.fn === 'qj_tally')); LS.set('queue', Q); toast(l + '已清除', 'ok'); sync(); } catch (er) { toast(er.message, 'bad'); } }, '再按一次清除');
   $('#r1').onclick = reset('checkins', '報到'); $('#r2').onclick = reset('votes', '計票'); $('#r3').onclick = reset('tally', '唱票');
@@ -782,6 +802,24 @@ async function saveMotions(list, tempN) {
   const old = new Map((S?.motions || []).map(m => [m.id, m]));
   for (let i = 1; i <= tempN; i++) rows.push({id: 'T' + i, seq: i, title: old.get('T' + i)?.title || '', kind: 'temp'});
   await rpc('qj_motions_save', {p_rows: rows});
+}
+// 新增或修改一組工作人員的密碼（a 為 null 是新增）
+function acctSheet(a, done) {
+  const chk = (attr, on, text) => `<label class="note" style="display:flex;gap:10px;align-items:center;cursor:pointer;color:var(--ink);font-size:15px"><input type="checkbox" ${attr} style="width:22px;height:22px;flex:none" ${on ? 'checked' : ''}> ${text}</label>`;
+  sheet(`<h3>${a ? '修改：' + esc(a.label) : '新增一組密碼'}</h3>
+    <label class="f">名稱（例如「A 棟報到」「計票組」）<input id="al" type="text" maxlength="20" value="${esc(a?.label || '')}" autocomplete="off"></label>
+    <label class="f">${a ? '新密碼（不換就留空）' : '密碼'}：8 碼以上，英文加數字<input id="ap" type="text" autocomplete="off"></label>
+    <div class="cap"><span>用這組密碼登入後可以用的功能</span></div>
+    ${Object.keys(PERMS).map(k => chk(`data-pm="${k}"`, a?.perms?.includes(k), PERMS[k])).join('')}
+    ${a ? chk('id="adis"', a.disabled, '停用這組密碼（已登入的裝置會被登出）') : ''}
+    <button class="go big acc" id="okb">儲存</button>${a ? '<button class="go bad" id="adel">刪除這組密碼</button>' : ''}<button class="go ghost" id="ax">取消</button>`, s => {
+    const fin = msg => { $('#sheetbg').classList.remove('on'); toast(msg, 'ok'); done(); };
+    s.querySelector('#okb').onclick = async () => { try {
+      const r = await rpc('qj_account_save', {p_id: a ? a.id : null, p_label: s.querySelector('#al').value.trim(), p_pin: s.querySelector('#ap').value || null, p_perms: [...s.querySelectorAll('[data-pm]:checked')].map(x => x.dataset.pm), p_disabled: !!s.querySelector('#adis')?.checked});
+      if (r === 'ok') fin(a ? '已儲存' : '已新增；請把密碼交給使用的人'); } catch (e) { toast(e.message, 'bad'); } };
+    const del = s.querySelector('#adel'); if (del) del.onclick = e => confirm2(e.target, async () => { try { await rpc('qj_account_del', {p_id: a.id}); fin('已刪除'); } catch (er) { toast(er.message, 'bad'); } }, '再按一次刪除');
+    s.querySelector('#ax').onclick = () => { $('#sheetbg').classList.remove('on'); };
+  });
 }
 const INTENT = {'': ['未回覆', ''], self: ['親自', 'self'], proxy: ['委託', 'proxy'], no: ['不克', 'no']};
 let redrawIntent = null;

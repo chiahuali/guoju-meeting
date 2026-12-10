@@ -3,6 +3,7 @@
 -- 設計：
 --   1. 所有資料表開啟 RLS 且不給任何 policy，也不給 anon 任何資料表權限；網頁一律透過下面的函式存取。
 --   2. 密碼只在登入時驗證一次，之後使用伺服器發的登入憑證（session token）。資料庫只存憑證的雜湊。
+--      管理密碼一組；工作人員的密碼可以有很多組，每組決定能用哪些功能，由伺服器檢查。
 --   3. 雲端不存姓名。
 
 create extension if not exists pgcrypto with schema extensions;
@@ -119,6 +120,28 @@ create table if not exists qj_sessions(  -- 登入憑證（只存雜湊）
   created_at timestamptz default now()
 );
 
+alter table qj_sessions add column if not exists acct bigint;    -- 用哪一組密碼登入的（管理密碼為 null）
+alter table qj_sessions add column if not exists label text;     -- 那組密碼的名稱
+alter table qj_sessions add column if not exists perms jsonb;    -- 可以用的功能
+
+-- 工作人員的密碼：可以有很多組，每組有名稱和可以用的功能
+-- 功能代碼：desk 報到與簽退／vote 議案計票／elect 選舉唱票／board 看總覽／report 看報表
+create table if not exists qj_accounts(
+  id bigserial primary key,
+  label text not null,
+  hash text not null,
+  perms jsonb not null default '[]'::jsonb,
+  disabled boolean not null default false,
+  created_at timestamptz default now()
+);
+-- 舊版只有一組報到 PIN：轉成一組名為「工作人員」、所有功能都能用的密碼，原本的 PIN 照樣可以登入
+insert into qj_accounts(label, hash, perms)
+  select '工作人員', staff_hash, '["desk","vote","elect","board","report"]'::jsonb from qj_settings
+   where id = 1 and staff_hash is not null and not exists (select 1 from qj_accounts);
+update qj_settings set staff_hash = null where id = 1 and staff_hash is not null;
+update qj_sessions set perms = '["desk","vote","elect","board","report"]'::jsonb, label = '工作人員', acct = (select min(id) from qj_accounts)
+ where role = 'staff' and perms is null;
+
 create table if not exists qj_audit(  -- 操作紀錄
   id bigserial primary key,
   at timestamptz default now(),
@@ -133,7 +156,7 @@ alter table qj_audit add column if not exists dev text;
 alter table qj_audit add column if not exists ip text;
 
 do $$ declare t text; begin
-  foreach t in array array['qj_fail','qj_audit','qj_settings','qj_units','qj_checkins','qj_motions','qj_serials','qj_votes','qj_cands','qj_tally','qj_tally_log','qj_heartbeat','qj_sessions'] loop
+  foreach t in array array['qj_fail','qj_audit','qj_settings','qj_units','qj_checkins','qj_motions','qj_serials','qj_votes','qj_cands','qj_tally','qj_tally_log','qj_heartbeat','qj_sessions','qj_accounts'] loop
     execute format('alter table %I enable row level security', t);
     execute format('revoke all on table %I from anon, authenticated', t);
   end loop;
@@ -169,16 +192,41 @@ begin
   end if;
 end $$;
 
-create function qj_role(p_pin text) returns text
+create function qj_who(p_pin text) returns jsonb
 language plpgsql security definer set search_path = public, extensions, pg_temp as $$
-declare s qj_settings;
+declare s qj_settings; a qj_accounts;
 begin
-  select * into s from qj_settings where id = 1;
   if p_pin is null or p_pin = '' then return null; end if;
-  if s.admin_hash is not null and crypt(p_pin, s.admin_hash) = s.admin_hash then return 'admin'; end if;
-  if s.staff_hash is not null and crypt(p_pin, s.staff_hash) = s.staff_hash then return 'staff'; end if;
+  select * into s from qj_settings where id = 1;
+  if s.admin_hash is not null and crypt(p_pin, s.admin_hash) = s.admin_hash then
+    return jsonb_build_object('role', 'admin', 'label', '管理員');
+  end if;
+  for a in select * from qj_accounts where not disabled order by id loop
+    if crypt(p_pin, a.hash) = a.hash then
+      return jsonb_build_object('role', 'staff', 'acct', a.id, 'label', a.label, 'perms', a.perms);
+    end if;
+  end loop;
   return null;
 end $$;
+
+create function qj_role(p_pin text) returns text
+language sql security definer set search_path = public, extensions, pg_temp as $$
+  select qj_who(p_pin)->>'role'
+$$;
+
+-- 這個登入能不能用某項功能（管理員全部都能用）
+create function qj_can(s qj_sessions, p text) returns boolean
+language sql immutable set search_path = public, extensions, pg_temp as $$
+  select s.role = 'admin' or coalesce(s.perms, '[]'::jsonb) ? p
+$$;
+
+-- 整理功能清單：只留認得的代碼
+create function qj_perms(j jsonb) returns jsonb
+language sql immutable set search_path = public, extensions, pg_temp as $$
+  select coalesce(jsonb_agg(k order by array_position(array['desk','vote','elect','board','report'], k)), '[]'::jsonb)
+    from (select distinct e #>> '{}' as k from jsonb_array_elements(case when jsonb_typeof(j) = 'array' then j else '[]'::jsonb end) e) x
+   where k in ('desk', 'vote', 'elect', 'board', 'report')
+$$;
 
 create function qj_locked() returns boolean
 language sql security definer set search_path = public, extensions, pg_temp as $$
@@ -213,7 +261,7 @@ $$;
 create function qj_log(s qj_sessions, p_st text, p_action text, p_target text, p_detail jsonb) returns void
 language sql security definer set search_path = public, extensions, pg_temp as $$
   insert into qj_audit(role, st, action, target, detail, sid, dev, ip)
-  values (s.role, left(p_st, 20), p_action, left(p_target, 80), p_detail, s.id, s.dev, qj_ip())
+  values (coalesce(s.label, s.role), left(p_st, 20), p_action, left(p_target, 80), p_detail, s.id, s.dev, qj_ip())
 $$;
 
 create function qj_num(j jsonb, k text, d numeric) returns numeric
@@ -249,9 +297,9 @@ language sql security definer set search_path = public, extensions, pg_temp as $
 $$;
 
 -- 第一次設定密碼；之後要改密碼需提供目前的管理密碼。改密碼後所有裝置都要重新登入。
-create function qj_setup(p_admin text, p_staff text, p_old text default null) returns text
+create function qj_setup(p_admin text, p_staff text default null, p_old text default null) returns text
 language plpgsql security definer set search_path = public, extensions, pg_temp as $$
-declare s qj_settings; first boolean;
+declare s qj_settings; first boolean; aid bigint;
 begin
   perform qj_post_only();
   select * into s from qj_settings where id = 1;
@@ -260,38 +308,50 @@ begin
     if qj_locked() then return 'locked'; end if;
     if coalesce(qj_role(p_old), '') <> 'admin' then perform qj_fail_add(); return 'denied'; end if;
   end if;
-  if length(coalesce(p_admin,'')) < 10 or length(coalesce(p_staff,'')) < 8 then
-    raise exception '管理密碼至少 10 碼、報到 PIN 至少 8 碼';
+  if length(coalesce(p_admin,'')) < 10 or p_admin !~ '[A-Za-z]' or p_admin !~ '[0-9]' then
+    raise exception '管理密碼至少 10 碼，而且要同時有英文字母和數字';
   end if;
-  if p_admin !~ '[A-Za-z]' or p_admin !~ '[0-9]' or p_staff !~ '[A-Za-z]' or p_staff !~ '[0-9]' then
-    raise exception '兩組密碼都要同時包含英文字母和數字';
+  if coalesce(p_staff, '') <> '' then
+    if length(p_staff) < 8 or p_staff !~ '[A-Za-z]' or p_staff !~ '[0-9]' then
+      raise exception '工作人員密碼至少 8 碼，而且要同時有英文字母和數字';
+    end if;
+    if p_admin = p_staff then raise exception '兩組密碼不能相同'; end if;
   end if;
-  if p_admin = p_staff then raise exception '兩組密碼不能相同'; end if;
-  update qj_settings set admin_hash = crypt(p_admin, gen_salt('bf', 10)),
-                         staff_hash = crypt(p_staff, gen_salt('bf', 10)), updated_at = now() where id = 1;
-  delete from qj_sessions where true;   -- Supabase 會擋掉沒有 where 的整批更新和刪除，所以明確寫出來
-  insert into qj_audit(role, action, ip) values ('admin', case when first then '初次設定密碼' else '變更密碼' end, qj_ip());
+  if exists (select 1 from qj_accounts a where crypt(p_admin, a.hash) = a.hash) then raise exception '這組密碼已經被工作人員的密碼用過了'; end if;
+  update qj_settings set admin_hash = crypt(p_admin, gen_salt('bf', 10)), updated_at = now() where id = 1;
+  delete from qj_sessions where role = 'admin';   -- 管理密碼換了，所有用管理密碼登入的裝置都要重新登入
+  if coalesce(p_staff, '') <> '' then
+    select min(id) into aid from qj_accounts where label = '工作人員';
+    if aid is null then
+      insert into qj_accounts(label, hash, perms) values ('工作人員', crypt(p_staff, gen_salt('bf', 10)), '["desk","vote","elect","board","report"]'::jsonb);
+    else
+      update qj_accounts set hash = crypt(p_staff, gen_salt('bf', 10)) where id = aid;
+      delete from qj_sessions where acct = aid;
+    end if;
+  end if;
+  insert into qj_audit(role, action, ip) values ('管理員', case when first then '初次設定密碼' else '變更管理密碼' end, qj_ip());
   return 'ok';
 end $$;
 
 -- 登入：回傳 {r:'ok', role, token}、{r:'locked'} 或 {r:'bad'}
 create function qj_login(p_pin text, p_dev text default null) returns jsonb
 language plpgsql security definer set search_path = public, extensions, pg_temp as $$
-declare r text; tok text; s qj_sessions;
+declare w jsonb; tok text; s qj_sessions;
 begin
   perform qj_post_only();
   if qj_locked() then return jsonb_build_object('r', 'locked'); end if;
   -- 全系統短時間內失敗太多次時放慢速度
   if (select count(*) from qj_fail where at > now() - interval '15 minutes') > 200 then perform pg_sleep(0.5); end if;
-  r := qj_role(p_pin);
-  if r is null then perform qj_fail_add(); return jsonb_build_object('r', 'bad'); end if;
+  w := qj_who(p_pin);
+  if w is null then perform qj_fail_add(); return jsonb_build_object('r', 'bad'); end if;
   tok := encode(gen_random_bytes(24), 'hex');
-  insert into qj_sessions(token_hash, role, dev, ip)
-  values (encode(digest(tok, 'sha256'), 'hex'), r, left(regexp_replace(coalesce(p_dev, ''), '[^A-Za-z0-9]', '', 'g'), 8), qj_ip())
+  insert into qj_sessions(token_hash, role, dev, ip, acct, label, perms)
+  values (encode(digest(tok, 'sha256'), 'hex'), w->>'role', left(regexp_replace(coalesce(p_dev, ''), '[^A-Za-z0-9]', '', 'g'), 8), qj_ip(),
+          (w->>'acct')::bigint, w->>'label', w->'perms')
   returning * into s;
   delete from qj_sessions where created_at < now() - interval '30 days';
   perform qj_log(s, null, '登入', null, null);
-  return jsonb_build_object('r', 'ok', 'role', r, 'token', tok);
+  return jsonb_build_object('r', 'ok', 'role', w->>'role', 'token', tok);
 end $$;
 
 create function qj_logout(p_tok text) returns text
@@ -310,7 +370,8 @@ begin
   if s.id is null then return null; end if;
   select * into cfg from qj_settings where id = 1;
   return jsonb_build_object(
-    'role', s.role, 'sid', s.id,
+    'role', s.role, 'sid', s.id, 'label', coalesce(s.label, s.role),
+    'perms', case when s.role = 'admin' then '["desk","vote","elect","board","report"]'::jsonb else coalesce(s.perms, '[]'::jsonb) end,
     'now', now(),
     'conf', cfg.conf,
     'xkey', cfg.xkey,
@@ -318,8 +379,8 @@ begin
     'ck', coalesce((select jsonb_agg(to_jsonb(c) - 'updated_at') from qj_checkins c), '[]'),
     'motions', coalesce((select jsonb_agg(to_jsonb(m) order by m.kind, m.seq) from qj_motions m), '[]'),
     'votes', coalesce((select jsonb_agg(jsonb_build_object('m',motion_id,'k',bkey,'c',choice,'s',share,'u',unit_id,'st',st,'at',at,'mine',sid = s.id))
-                         from qj_votes where s.role = 'admin' or sid = s.id), '[]'),
-    'agg', coalesce((select jsonb_object_agg(x.motion_id, x.a) from (
+                         from qj_votes where s.role = 'admin' or (sid = s.id and qj_can(s, 'vote'))), '[]'),
+    'agg', case when not (qj_can(s, 'vote') or qj_can(s, 'report')) then '{}'::jsonb else coalesce((select jsonb_object_agg(x.motion_id, x.a) from (
         select v.motion_id, jsonb_build_object(
           'Y', jsonb_build_object('n', count(*) filter (where v.ok and v.choice = 'Y'), 's', coalesce(sum(v.share) filter (where v.ok and v.choice = 'Y'), 0)),
           'N', jsonb_build_object('n', count(*) filter (where v.ok and v.choice = 'N'), 's', coalesce(sum(v.share) filter (where v.ok and v.choice = 'N'), 0)),
@@ -328,8 +389,8 @@ begin
           'tot', count(*) filter (where v.ok), 'excl', count(*) filter (where not v.ok)) as a
         from (select q.*, (q.unit_id is null or exists (select 1 from qj_checkins k where k.unit_id = q.unit_id and k.in_at is not null and not k.excess)) as ok
                 from qj_votes q) v
-        group by v.motion_id) x), '{}'),
-    'cands', coalesce((select jsonb_agg(jsonb_build_object('id',c.id,'b',c.bldg,'l',c.label,'q',c.seq,'n',coalesce(t.n,0)) order by c.bldg, c.seq) from qj_cands c left join qj_tally t on t.cand_id = c.id), '[]'),
+        group by v.motion_id) x), '{}') end,
+    'cands', coalesce((select jsonb_agg(jsonb_build_object('id',c.id,'b',c.bldg,'l',c.label,'q',c.seq,'n',case when qj_can(s, 'elect') or qj_can(s, 'report') then coalesce(t.n,0) else 0 end) order by c.bldg, c.seq) from qj_cands c left join qj_tally t on t.cand_id = c.id), '[]'),
     'serials', (select count(*) from qj_serials),
     'hb', (select max(at) from qj_heartbeat where ok),
     'hbany', (select max(at) from qj_heartbeat),
@@ -364,6 +425,7 @@ begin
     'rule', case when p_conf->>'rule' in ('g', 'g8', '31', '32', 'c') then p_conf->>'rule' else 'g' end,   -- g／g8：本社區規約第7條／第8條
     'cp', greatest(0, least(100, qj_num(p_conf, 'cp', 66.67))), 'cs', greatest(0, least(100, qj_num(p_conf, 'cs', 66.67))),
     'vp', greatest(0, least(100, qj_num(p_conf, 'vp', 75))), 'vs', greatest(0, least(100, qj_num(p_conf, 'vs', 75))),
+    'gq', case when p_conf->>'gq' = 'n' then 'n' else 's' end,   -- 用規約第7條時的成會門檻：s 是 2/3 以上，n 是過半數
     'mode', case when p_conf->>'mode' in ('named', 'anon') then p_conf->>'mode' else 'named' end,
     'feeSelf', greatest(0, qj_num(p_conf, 'feeSelf', 0)), 'feeProxy', greatest(0, qj_num(p_conf, 'feeProxy', 0)),
     'tempN', greatest(0, least(20, qj_num(p_conf, 'tempN', 3)::int)),
@@ -474,6 +536,7 @@ language plpgsql security definer set search_path = public, extensions, pg_temp 
 declare s qj_sessions := qj_auth(p_tok, false); old text;
 begin
   if s.id is null then return null; end if;
+  if not qj_can(s, 'vote') then return 'noperm'; end if;
   if qj_closed() then return 'closed'; end if;
   select title into old from qj_motions where id = p_id and kind = 'temp';
   if not found then return 'bad'; end if;
@@ -542,6 +605,62 @@ begin
   return 'ok';
 end $$;
 
+-- ── 管理：工作人員的密碼與權限 ───────────────────────────
+create function qj_accounts_list(p_tok text) returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, true);
+begin
+  if s.id is null then return null; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', a.id, 'label', a.label, 'perms', a.perms, 'disabled', a.disabled,
+      'on', (select count(*) from qj_sessions x where x.acct = a.id)) order by a.id) from qj_accounts a), '[]'::jsonb);
+end $$;
+
+-- 新增（p_id 為 null）或修改一組密碼。p_pin 留空表示不改密碼。
+-- 改了密碼或停用，用這組密碼登入的裝置會被登出；只改名稱或功能，下次同步就生效，不用重新登入。
+create function qj_account_save(p_tok text, p_id bigint, p_label text, p_pin text, p_perms jsonb, p_disabled boolean default false) returns text
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, true); a qj_accounts; pm jsonb := qj_perms(p_perms); lb text := left(trim(coalesce(p_label, '')), 20); st qj_settings;
+begin
+  if s.id is null then return null; end if;
+  perform qj_post_only();
+  if lb = '' then raise exception '請填這組密碼的名稱'; end if;
+  if exists (select 1 from qj_accounts where label = lb and id is distinct from p_id) then raise exception '已經有同名的密碼了'; end if;
+  if p_id is null and coalesce(p_pin, '') = '' then raise exception '請設定密碼'; end if;
+  if coalesce(p_pin, '') <> '' then
+    if length(p_pin) < 8 or p_pin !~ '[A-Za-z]' or p_pin !~ '[0-9]' then raise exception '密碼至少 8 碼，而且要同時有英文字母和數字'; end if;
+    select * into st from qj_settings where id = 1;
+    if st.admin_hash is not null and crypt(p_pin, st.admin_hash) = st.admin_hash then raise exception '這組密碼不能跟管理密碼一樣'; end if;
+    if exists (select 1 from qj_accounts x where x.id is distinct from p_id and crypt(p_pin, x.hash) = x.hash) then raise exception '這組密碼已經被另一組用過了'; end if;
+  end if;
+  if p_id is null then
+    if (select count(*) from qj_accounts) >= 30 then raise exception '最多 30 組密碼'; end if;
+    insert into qj_accounts(label, hash, perms, disabled) values (lb, crypt(p_pin, gen_salt('bf', 10)), pm, coalesce(p_disabled, false)) returning * into a;
+    perform qj_log(s, null, '新增密碼', lb, jsonb_build_object('功能', pm));
+  else
+    select * into a from qj_accounts where id = p_id;
+    if not found then raise exception '找不到這組密碼'; end if;
+    update qj_accounts set label = lb, perms = pm, disabled = coalesce(p_disabled, false),
+           hash = case when coalesce(p_pin, '') <> '' then crypt(p_pin, gen_salt('bf', 10)) else hash end where id = p_id;
+    if coalesce(p_pin, '') <> '' or coalesce(p_disabled, false) then delete from qj_sessions where acct = p_id;
+    else update qj_sessions set perms = pm, label = lb where acct = p_id; end if;
+    perform qj_log(s, null, '修改密碼設定', lb, jsonb_build_object('原名稱', a.label, '原功能', a.perms, '功能', pm, '換密碼', coalesce(p_pin, '') <> '', '停用', coalesce(p_disabled, false)));
+  end if;
+  return 'ok';
+end $$;
+
+create function qj_account_del(p_tok text, p_id bigint) returns text
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, true); a qj_accounts;
+begin
+  if s.id is null then return null; end if;
+  select * into a from qj_accounts where id = p_id;
+  if not found then return 'ok'; end if;
+  delete from qj_sessions where acct = p_id;
+  delete from qj_accounts where id = p_id;
+  perform qj_log(s, null, '刪除密碼', a.label, jsonb_build_object('功能', a.perms));
+  return 'ok';
+end $$;
+
 -- ── 報到站：簽到、簽退、取消 ─────────────────────────────
 -- p_proxy: null（本人）或 {rel, key, label}
 create function qj_checkin(p_tok text, p_unit text, p_at timestamptz, p_st text, p_proxy jsonb) returns jsonb
@@ -549,6 +668,7 @@ language plpgsql security definer set search_path = public, extensions, pg_temp 
 declare s qj_sessions := qj_auth(p_tok, false); c qj_checkins; ex boolean := false; px boolean; k text;
 begin
   if s.id is null then return null; end if;
+  if not qj_can(s, 'desk') then return jsonb_build_object('r','noperm'); end if;
   if qj_closed() then return jsonb_build_object('r','closed'); end if;
   perform pg_advisory_xact_lock(hashtext('qj_checkins'));   -- 多站同時報到時排隊處理
   select * into c from qj_checkins where unit_id = p_unit;
@@ -575,6 +695,7 @@ language plpgsql security definer set search_path = public, extensions, pg_temp 
 declare s qj_sessions := qj_auth(p_tok, false); c qj_checkins;
 begin
   if s.id is null then return null; end if;
+  if not qj_can(s, 'desk') then return jsonb_build_object('r','noperm'); end if;
   if qj_closed() then return jsonb_build_object('r','closed'); end if;
   select * into c from qj_checkins where unit_id = p_unit;
   if not found or c.in_at is null then return jsonb_build_object('r','noin'); end if;
@@ -589,6 +710,7 @@ language plpgsql security definer set search_path = public, extensions, pg_temp 
 declare s qj_sessions := qj_auth(p_tok, false); c qj_checkins;
 begin
   if s.id is null then return null; end if;
+  if not qj_can(s, 'desk') then return 'noperm'; end if;
   if qj_closed() then return 'closed'; end if;
   perform pg_advisory_xact_lock(hashtext('qj_checkins'));
   select * into c from qj_checkins where unit_id = p_unit;
@@ -611,6 +733,7 @@ language plpgsql security definer set search_path = public, extensions, pg_temp 
 declare s qj_sessions := qj_auth(p_tok, false); v qj_votes; u qj_units; sr qj_serials; c qj_checkins; sh numeric; uid text; k text; md text;
 begin
   if s.id is null then return null; end if;
+  if not qj_can(s, 'vote') then return jsonb_build_object('r','noperm'); end if;
   if qj_closed() then return jsonb_build_object('r','closed'); end if;
   if p_choice is null or p_choice not in ('Y','N','A','X') then return jsonb_build_object('r','bad'); end if;
   if not exists (select 1 from qj_motions where id = p_motion) then return jsonb_build_object('r','bad'); end if;
@@ -645,6 +768,7 @@ language plpgsql security definer set search_path = public, extensions, pg_temp 
 declare s qj_sessions := qj_auth(p_tok, false); v qj_votes;
 begin
   if s.id is null then return null; end if;
+  if not qj_can(s, 'vote') then return 'noperm'; end if;
   if qj_closed() then return 'closed'; end if;
   select * into v from qj_votes where motion_id = p_motion and bkey = p_key;
   if not found then return 'ok'; end if;
@@ -655,12 +779,13 @@ begin
 end $$;
 
 -- ── 選舉唱票：一次只能 +1 或 −1，每一筆都留紀錄 ─────────────
--- 回傳目前票數；封存回 -1；參數不對回 null
+-- 回傳目前票數；封存回 -1；沒有唱票權限回 -2；參數不對回 null
 create function qj_tally(p_tok text, p_cand text, p_delta int, p_st text default null) returns int
 language plpgsql security definer set search_path = public, extensions, pg_temp as $$
 declare s qj_sessions := qj_auth(p_tok, false); n int;
 begin
   if s.id is null then return null; end if;
+  if not qj_can(s, 'elect') then return -2; end if;
   if qj_closed() then return -1; end if;
   if p_delta is null or p_delta not in (1, -1) then return null; end if;
   if not exists (select 1 from qj_cands where id = p_cand) then return null; end if;
@@ -695,6 +820,7 @@ do $$ declare r record; begin
 end $$;
 grant execute on function
   qj_status(), qj_setup(text, text, text), qj_login(text, text), qj_logout(text), qj_state(text), qj_audit_all(text),
+  qj_accounts_list(text), qj_account_save(text, bigint, text, text, jsonb, boolean), qj_account_del(text, bigint),
   qj_conf_save(text, jsonb), qj_close(text, boolean), qj_units_import(text, jsonb, boolean), qj_intent(text, text, text, jsonb),
   qj_motions_save(text, jsonb), qj_motion_title(text, text, text), qj_serials_make(text, text, numeric[]),
   qj_cands_save(text, jsonb), qj_reset(text, text),
