@@ -646,7 +646,6 @@ function reportView() {
   $('#d3').onclick = () => download('未到名單.csv', [['棟別', '戶別', '所有權人', '持分(%)', '意願調查']].concat(v.units.filter(u => !isIn(v, u.id)).map(u => [u.b, u.id, nm(u.id), fmt(u.s / v.TS * 100, 4), {self: '親自', proxy: '委託', no: '不克'}[u.i] || '未回'])));
   $('#d4').onclick = () => download('表決結果.csv', [['議案', '類別', '案由', '出席戶數', '出席持分(%)', '同意戶', '需同意戶數', '同意持分占出席(%)', '反對', '棄權', '無效', '出席未投', '結果']].concat(ms.filter(m => used(v, m)).map(m => { const t = tallyMotion(v, m.id); return [m.id, c.rule === 'g' ? (t.cat === 's' ? '重大事項' : '一般事項') : '', m.title, t.att, fmt(t.attS / v.TS * 100, 4), t.by.Y.n, t.needN, t.headOnly ? '' : fmt(t.attS ? t.by.Y.s / t.attS * 100 : 0, 4), t.by.N.n, t.by.A.n, t.by.X.n, t.none, !t.tot ? '尚未計票' : !t.qok ? t.why : t.pass ? '通過' : '未通過']; })));
   $('#d5').onclick = () => download('選舉結果.csv', [['棟別', '候選人', '得票', '結果']].concat(E.cands.sort((a, z) => a.b < z.b ? -1 : a.b > z.b ? 1 : z.n - a.n).map(x => [x.b, x.l, x.n, E.won.has(x.id) ? '當選' : E.atl.has(x.id) ? '不分區當選' : E.alts.has(x.id) ? '候補' : ''])));
-  $('#x1').onclick = showExchange; $('#x2').onclick = scanExchange;
   const d6 = $('#d6'); if (d6) d6.onclick = async () => { try { const all = await rpc('qj_audit_all'); download('操作紀錄.csv', [['時間', '角色', '站', '裝置', '來源IP', '動作', '對象', '內容']].concat(all.map(a => [new Date(a.at).toLocaleString('zh-TW', {hour12: false}), a.role || '', a.st || '', a.dev || '', a.ip || '', a.a, a.t || '', a.d ? JSON.stringify(a.d) : '']))); } catch (e) { toast(e.message, 'bad'); } };
 }
 // ── 本機 ──（每個登入的人都有：登入身分、交換碼、登出）
@@ -664,6 +663,7 @@ function meView() {
     <p class="note"><b>登出</b>：換另一組密碼登入時用（例如從工作人員密碼換成管理密碼）。還沒上傳的紀錄和本機姓名對照會留著。<br><b>登出並清除本機資料</b>：會議結束、報表都下載後，每支工作人員手機都要按這個，清掉留在手機裡的名冊和報到資料。${Q.length ? `<b style="color:var(--warn)">本機還有 ${Q.length} 筆沒上傳，清除後會遺失。</b>` : ''}</p>
     <div class="chips"><button class="go ghost" id="lo">登出</button><button class="go bad" id="wipe">登出並清除本機資料</button></div></section>`;
   $('#stc2').onclick = () => { ST = ''; LS.set('st', ''); UI.bfSet = 0; saveUI(); render(); };
+  $('#x1').onclick = showExchange; $('#x2').onclick = scanExchange;
   $('#lo').onclick = () => { logout(); toast('已登出', 'ok'); };
   $('#wipe').onclick = e => confirm2(e.target, () => { try { Object.keys(localStorage).filter(k => k.startsWith('qj.') && k !== 'qj.dev').forEach(k => localStorage.removeItem(k)); } catch (er) {}
     const t0 = TOK; if (t0) rpc('qj_logout', {p_tok: t0}).catch(() => {});
