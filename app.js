@@ -59,11 +59,12 @@ async function sync(poll = false) {
         const r = await rpc(o.fn, o.a);
         if (r === 'closed' || r === -1 || r?.r === 'closed') toast('會議已封存，這筆沒有記錄', 'bad');
         else if (r === 'noperm' || r === -2 || r?.r === 'noperm') toast('這組密碼沒有這個功能的權限，這筆沒有記錄', 'bad');
+        else if (r === -3 && o.fn === 'qj_tally') toast('這位候選人已經不在名單裡，這筆唱票沒有記錄', 'bad');
         else if (r === 'denied') toast('只能刪除自己這支手機掃的票', 'bad');
         else if (r && typeof r === 'object' && ['dup', 'noin', 'bad', 'excess'].includes(r.r) && o.fn !== 'qj_checkout') note(o, r);
       } catch (e) {
         if (e instanceof NetErr) throw e;
-        if (e.code === '28000' && o.fn !== 'qj_tally') { logout('登入已失效，請重新登入'); return; }
+        if (e.code === '28000') { logout('登入已失效，請重新登入。還沒上傳的紀錄會保留'); return; }
         toast('一筆操作被拒絕：' + e.message, 'bad');
       }
       Q.shift(); LS.set('queue', Q); changed = true;

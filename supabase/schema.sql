@@ -844,8 +844,9 @@ begin
   if s.id is null then return null; end if;
   if not qj_can(s, 'elect') then return -2; end if;
   if qj_closed() then return -1; end if;
-  if p_delta is null or p_delta not in (1, -1) then return null; end if;
-  if not exists (select 1 from qj_cands where id = p_cand) then return null; end if;
+  -- 內容有問題回 -3（不是 null）：null 只留給「登入失效」，手機才分得出來，不會把還沒上傳的唱票丟掉
+  if p_delta is null or p_delta not in (1, -1) then return -3; end if;
+  if not exists (select 1 from qj_cands where id = p_cand) then return -3; end if;
   insert into qj_tally(cand_id, n) values (p_cand, 0) on conflict (cand_id) do nothing;
   select t.n into n from qj_tally t where t.cand_id = p_cand for update;
   if p_delta = -1 and n <= 0 then return 0; end if;
