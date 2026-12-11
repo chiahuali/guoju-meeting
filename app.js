@@ -637,7 +637,7 @@ function reportView() {
     <button class="go ghost" id="d4"><svg class="i"><use href="#dl"/></svg>表決結果</button>
     <button class="go ghost" id="d5"><svg class="i"><use href="#dl"/></svg>選舉結果</button>
     <p class="note">出席費：簽到＋簽退都完成者，本人 ${+c.feeSelf || 0} 元、委託 ${+c.feeProxy || 0} 元。姓名只會出現在有匯入本機姓名的手機上。</p></section>
-  ${ROLE === 'admin' ? `<section class="c s4 hideproj" style="--i:3"><div class="cap"><span>操作紀錄（登入、設定、取消、刪除、清除、匯入、封存）</span><span>最近 ${(S?.audit || []).length} 筆</span></div>
+  ${ROLE === 'admin' ? `<section class="c s4 hideproj" style="--i:3"><div class="cap"><span>操作紀錄（登入、設定、取消、刪除、清除、匯入、封存）</span><span>只列最近 ${Math.min(30, (S?.audit || []).length)} 筆，完整的請按最下面的下載</span></div>
     <div class="tw"><table><tr><th>時間</th><th>站</th><th>裝置</th><th>動作</th><th>對象</th></tr>${(S?.audit || []).slice(0, 30).map(a => `<tr><td>${new Date(a.at).toLocaleString('zh-TW', {hour12: false})}</td><td>${esc(a.st || a.role || '')}</td><td>${esc(a.dev || '')}</td><td>${esc(a.a)}</td><td>${esc(a.t || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">沒有紀錄</td></tr>'}</table></div>
     <button class="go ghost" id="d6"><svg class="i"><use href="#dl"/></svg>下載完整操作紀錄（含唱票每一筆）</button></section>` : ''}`;
   const nm = id => NAMES[id] || '';
