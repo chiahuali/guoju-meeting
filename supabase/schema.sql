@@ -109,6 +109,9 @@ create table if not exists qj_tally_log(  -- 唱票逐筆紀錄（每按一次 +
   at timestamptz default now()
 );
 
+alter table qj_tally_log add column if not exists role text;   -- 當時登入的身分（管理員或那組密碼的名稱）
+alter table qj_tally_log add column if not exists dev text;    -- 當時的裝置代碼
+
 create table if not exists qj_heartbeat(
   id bigserial primary key,
   at timestamptz default now(),
@@ -424,7 +427,15 @@ language plpgsql security definer set search_path = public, extensions, pg_temp 
 declare s qj_sessions := qj_auth(p_tok, true);
 begin
   if s.id is null then return null; end if;
-  return coalesce((select jsonb_agg(jsonb_build_object('at',at,'role',role,'st',st,'a',action,'t',target,'d',detail,'dev',dev,'ip',ip) order by at, id) from qj_audit), '[]');
+  -- 操作紀錄，加上唱票每一次「＋1」（−1 和手動設定本來就在操作紀錄裡，不重複列）
+  return coalesce((select jsonb_agg(x order by at, k, id) from (
+    select at, 0 as k, id, jsonb_build_object('at',at,'role',role,'st',st,'a',action,'t',target,'d',detail,'dev',dev,'ip',ip) as x from qj_audit
+    union all
+    select l.at, 1, l.id, jsonb_build_object('at',l.at,'role',coalesce(l.role, se.label, se.role),'st',l.st,'a','唱票加一','t',l.cand_id,'d',null,'dev',coalesce(l.dev, se.dev),'ip',null)
+      from qj_tally_log l left join qj_sessions se on se.id = l.sid
+     where l.delta = 1
+       and not exists (select 1 from qj_audit a where a.at = l.at and a.target = l.cand_id and a.action = '手動設定票數')
+  ) q), '[]');
 end $$;
 
 -- ── 管理：設定、封存、名冊、意願、議案、候選人 ─────────────
@@ -839,7 +850,7 @@ begin
   select t.n into n from qj_tally t where t.cand_id = p_cand for update;
   if p_delta = -1 and n <= 0 then return 0; end if;
   update qj_tally t set n = t.n + p_delta where t.cand_id = p_cand returning t.n into n;
-  insert into qj_tally_log(cand_id, delta, sid, st) values (p_cand, p_delta, s.id, left(p_st, 20));
+  insert into qj_tally_log(cand_id, delta, sid, st, role, dev) values (p_cand, p_delta, s.id, left(p_st, 20), coalesce(s.label, s.role), s.dev);
   if p_delta = -1 then perform qj_log(s, p_st, '唱票減一', p_cand, jsonb_build_object('減後票數', n)); end if;
   return n;
 end $$;

@@ -638,7 +638,7 @@ function reportView() {
     <p class="note">出席費：簽到＋簽退都完成者，本人 ${+c.feeSelf || 0} 元、委託 ${+c.feeProxy || 0} 元。姓名只會出現在有匯入本機姓名的手機上。</p></section>
   ${ROLE === 'admin' ? `<section class="c s4 hideproj" style="--i:3"><div class="cap"><span>操作紀錄（登入、設定、取消、刪除、清除、匯入、封存）</span><span>最近 ${(S?.audit || []).length} 筆</span></div>
     <div class="tw"><table><tr><th>時間</th><th>站</th><th>裝置</th><th>動作</th><th>對象</th></tr>${(S?.audit || []).slice(0, 30).map(a => `<tr><td>${new Date(a.at).toLocaleString('zh-TW', {hour12: false})}</td><td>${esc(a.st || a.role || '')}</td><td>${esc(a.dev || '')}</td><td>${esc(a.a)}</td><td>${esc(a.t || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">沒有紀錄</td></tr>'}</table></div>
-    <button class="go ghost" id="d6"><svg class="i"><use href="#dl"/></svg>下載完整操作紀錄</button></section>` : ''}`;
+    <button class="go ghost" id="d6"><svg class="i"><use href="#dl"/></svg>下載完整操作紀錄（含唱票每一筆）</button></section>` : ''}`;
   const nm = id => NAMES[id] || '';
   $('#cp').onclick = () => copyText(sum);
   $('#d1').onclick = () => download('出席明細.csv', [['棟別', '戶別', '持分(%)', '所有權人', '簽到時間', '報到站', '方式', '委託關係', '代理人', '超過1/5不計', '簽退時間']].concat(v.units.map(u => { const k = v.ck.get(u.id) || {}; return [u.b, u.id, fmt(u.s / v.TS * 100, 4), nm(u.id), tm(k.in_at), k.in_st || '', k.in_at ? (k.proxy ? '委託' : '本人') : '未到', k.proxy_rel || '', PXN[u.id] || k.proxy_label || '', k.excess ? '是' : '', tm(k.out_at)]; })));
