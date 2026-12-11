@@ -100,8 +100,10 @@ body.proj .gauge{height:26px;border-radius:13px}body.proj .gauge i{border-radius
 .choice b{display:flex;align-items:center;justify-content:center;min-height:56px;border-radius:16px;background:var(--fill);font-size:17px;cursor:pointer;user-select:none;border:2px solid transparent}
 .choice b.on.Y{background:var(--accent);color:#fff}.choice b.on.N{background:var(--warn);color:#fff}.choice b.on.A{background:#8a8378;color:#fff}.choice b.on.X{background:var(--ink);color:#fff}
 .cand{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto auto;gap:10px;align-items:center;padding:10px 12px;border-radius:18px;background:var(--fill)}
-.cand.won{background:var(--tint)}.cand .n{font-size:28px;font-weight:700;min-width:2.2em;text-align:right}
+.cand.won{background:var(--tint)}
+@media (max-width:560px){.cand{grid-template-columns:auto minmax(0,1fr) auto auto;row-gap:6px}.cand>div:first-child{grid-column:1/-1}}.cand .n{font-size:28px;font-weight:700;min-width:2.2em;text-align:right}
 .cand .plus{min-width:72px;min-height:56px;font-size:22px}
+@media (max-width:340px){.cand .n{min-width:0;font-size:24px}.cand .plus{min-width:60px}}
 .adm{gap:0}
 .adm>summary{display:flex;justify-content:space-between;align-items:center;gap:12px;cursor:pointer;list-style:none;user-select:none;min-height:32px}
 .adm>summary::-webkit-details-marker{display:none}
