@@ -891,12 +891,24 @@ do $$ declare r record; begin
     execute 'revoke all on function ' || r.sig || ' from public, anon, authenticated';
   end loop;
 end $$;
+-- 解除登入鎖定：清掉密碼輸錯紀錄（同一個網路 15 分鐘內輸錯 10 次會被鎖），只有管理員能用
+create function qj_unlock(p_tok text) returns int
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare s qj_sessions := qj_auth(p_tok, true); n int;
+begin
+  if s.id is null then return null; end if;
+  select count(*) into n from qj_fail where at > now() - interval '15 minutes';
+  delete from qj_fail where true;
+  perform qj_log(s, null, '解除登入鎖定', null, jsonb_build_object('近15分鐘輸錯次數', n));
+  return n;
+end $$;
+
 grant execute on function
   qj_status(), qj_setup(text, text, text), qj_login(text, text), qj_logout(text), qj_state(text), qj_audit_all(text),
   qj_accounts_list(text), qj_account_save(text, bigint, text, text, jsonb, boolean), qj_account_del(text, bigint),
   qj_conf_save(text, jsonb), qj_close(text, boolean), qj_units_import(text, jsonb, boolean), qj_intent(text, text, text, jsonb),
   qj_motions_save(text, jsonb), qj_motion_title(text, text, text), qj_serials_make(text, text, numeric[]),
-  qj_cands_save(text, jsonb), qj_reset(text, text),
+  qj_cands_save(text, jsonb), qj_reset(text, text), qj_unlock(text),
   qj_checkin(text, text, timestamptz, text, jsonb), qj_checkout(text, text, timestamptz, text), qj_uncheck(text, text, text, text),
   qj_vote(text, text, text, text, text, timestamptz), qj_vote_del(text, text, text, text), qj_manual_set(text, text, int, int, int, int, text),
   qj_tally(text, text, int, text), qj_tally_set(text, text, int, int, text), qj_heartbeat(text, text)

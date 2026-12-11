@@ -807,6 +807,8 @@ function adminView() {
     <label class="f">目前的管理密碼<input type="password" id="oa" autocomplete="current-password"></label>
     <div class="chips"><button class="go ghost" id="pw">變更管理密碼</button></div>
     <p class="note">變更後，用管理密碼登入的其他裝置都要用新密碼重新登入。工作人員的密碼不受影響，要換請到上面的「7」。</p>
+    <div class="chips"><button class="go ghost" id="ul">解除登入鎖定</button></div>
+    <p class="note">同一個網路（例如社區 Wi-Fi）15 分鐘內輸錯密碼 10 次，那個網路就暫時不能登入。有工作人員被擋時按這個，馬上就能再登入。</p>
     <div class="chips"><button class="go ${c.closed ? 'ghost' : 'bad'}" id="cl">${c.closed ? '解除封存' : '封存會議（會議結束後按）'}</button></div>
     <p class="note">封存後不能再報到、計票、唱票或修改資料。封存時會產生一組資料指紋，可以抄進會議紀錄，日後用來證明資料沒被改過。</p>
     <div class="chips"><button class="go bad" id="r1">清除全部報到</button><button class="go bad" id="r2">清除全部計票</button><button class="go bad" id="r3">清除唱票</button></div>
@@ -861,6 +863,7 @@ function adminView() {
   $('#pw').onclick = async () => { try { const na = val('#na'), rr = await rpc('qj_setup', {p_admin: na, p_staff: null, p_old: val('#oa')}); if (rr !== 'ok') { toast(rr === 'locked' ? '輸錯太多次，請稍後再試' : '目前的管理密碼不正確', 'bad'); return; } const r = await rpc('qj_login', {p_pin: na, p_dev: DEV}); if (r?.r === 'ok') { TOK = r.token; ROLE = r.role; LS.set('tok', TOK); LS.set('role', ROLE); } toast('管理密碼已變更', 'ok'); sync(); } catch (e) { toast(e.message, 'bad'); } };
   $('#cl').onclick = e => confirm2(e.target, async () => { try { const was = !!c.closed, d = await rpc('qj_close', {p_closed: !was}); await sync(); sheet(`<h3>${was ? '已解除封存' : '會議已封存'}</h3><div>報到 ${+d['報到'] || 0} 戶・選票 ${+d['票'] || 0} 張・唱票 ${+d['唱票'] || 0} 票</div><div class="note" style="word-break:break-all;color:var(--ink)">資料指紋（SHA-256）：<br>${esc(d.sha256)}</div><div class="note">這組指紋也記在操作紀錄裡。</div><button class="go ghost" id="ax">關閉</button>`, s => { s.querySelector('#ax').onclick = closeSheet; }); } catch (er) { toast(er.message, 'bad'); } }, c.closed ? '再按一次解除封存' : '再按一次封存');
   const reset = (w, l) => e => confirm2(e.target, async () => { try { await rpc('qj_reset', {p_what: w}); Q = Q.filter(o => !(w === 'checkins' ? /check/.test(o.fn) : w === 'votes' ? /vote/.test(o.fn) : o.fn === 'qj_tally')); LS.set('queue', Q); toast(l + '已清除', 'ok'); sync(); } catch (er) { toast(er.message, 'bad'); } }, '再按一次清除');
+  $('#ul').onclick = async () => { try { const n = await rpc('qj_unlock', {}); toast(n == null ? '登入已失效，請重新登入' : `已解除鎖定（清掉 ${n} 筆輸錯紀錄）`, n == null ? 'bad' : 'ok'); } catch (er) { toast(er.message, 'bad'); } };
   $('#r1').onclick = reset('checkins', '報到'); $('#r2').onclick = reset('votes', '計票'); $('#r3').onclick = reset('tally', '唱票');
 }
 async function saveMotions(list, tempN) {
